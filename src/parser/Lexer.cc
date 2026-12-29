@@ -1,22 +1,8 @@
-#include "Lexer.h"
+#include "parser/Lexer.h"
+#include "parser/TokenSeq.h"
 #include <cctype>
-#include <climits>
+#include <cassert>
 
-
-std::string Lexer::ScanHeadName(const Token* lhs, const Token* rhs)
-{
-    std::string str;
-    const char* begin = lhs->loc_.Begin() + 1;
-    const char* end = rhs->loc_.Begin();
-    for (; begin != end; ++begin)
-    {
-        if (*begin == '\n' && str.back() == '\\')
-            str.pop_back();
-        else
-            str.push_back(*begin);
-    }
-    return str;
-}
 
 Token* Lexer::Scan(bool ws)
 {
@@ -204,26 +190,9 @@ void Lexer::SkipComment()
                 return;
             }
         }
-        Error(loc_, "unterminated block comment");
+        Message(loc_, MsgType::error, MsgId::unterminatedblockcomment);
     }
     assert(false);
-}
-
-std::string Lexer::ScanIdentifier()
-{
-    std::string val;
-    while (!Empty())
-    {
-        auto c = Next();
-        if (IsUCN(c))
-        {
-            c = ScanEscaped(); // Call ScanUCN()
-            AppendUCN(val, c);
-        }
-        else
-            val.push_back(c);
-    }
-    return val;
 }
 
 Token* Lexer::SkipIdentifier()
@@ -297,7 +266,7 @@ Token* Lexer::SkipLiteral()
         c = Next();
     }
     if (c != '\"')
-        Error(loc_, "unterminated string literal");
+        Message(loc_, MsgType::error, MsgId::unterminatedstringliteral);
     return MakeToken(Token::LITERAL);
 }
 
@@ -322,7 +291,7 @@ Encoding Lexer::ScanCharacter(int& val)
     }
 
     if (!hasChar)
-        Error(loc_, "invalid character ''");
+        Message(loc_, MsgType::error, MsgId::invalidcharacter);
     return enc;
 }
 
@@ -336,7 +305,7 @@ Token* Lexer::SkipCharacter()
         c = Next();
     }
     if (c != '\'')
-        Error(loc_, "unterminated character constant");
+        Message(loc_, MsgType::error, MsgId::unterminatedcharacterconstant);
     return MakeToken(Token::C_CONSTANT);
 }
 
@@ -376,7 +345,7 @@ int Lexer::ScanEscaped()
     case 'U':
         return ScanUCN(8);
     default:
-        Error(loc_, "unrecognized escape character '%c'", c);
+        Message(loc_, MsgType::error, MsgId::unrecognizedescapecharacter, c);
     }
     return c; // Make compiler happy
 }
@@ -385,7 +354,7 @@ int Lexer::ScanHexEscaped()
 {
     int val = 0, c = Peek();
     if (!isxdigit(c))
-        Error(loc_, "expect xdigit, but got '%c'", c);
+        Message(loc_, MsgType::error, MsgId::expectxdigit, c);
     while (isxdigit(c))
     {
         val = (val << 4) + XDigit(c);
@@ -420,7 +389,7 @@ int Lexer::ScanUCN(int len)
     {
         auto c = Next();
         if (!isxdigit(c))
-            Error(loc_, "expect xdigit, but got '%c'", c);
+            Message(loc_, MsgType::error, MsgId::expectxdigit, c);
         val = (val << 4) + XDigit(c);
     }
     return val;
@@ -458,28 +427,14 @@ Encoding Lexer::ScanEncoding(int c)
     }
 }
 
-std::string* ReadFile(const std::string& filename)
-{
-    FILE* f = fopen(filename.c_str(), "r");
-    if (!f)
-        Error("%s: No such file or directory", filename.c_str());
-    auto text = new std::string;
-    int c;
-    while (EOF != (c = fgetc(f)))
-        text->push_back(c);
-    fclose(f);
-    return text;
-}
-
 int Lexer::Next()
 {
-    int c = Peek();
-    ++p_;
+    int c = GetChar();
     if (c == '\n')
     {
         ++loc_.line_;
         loc_.column_ = 1;
-        loc_.lineBegin_ = p_;
+        loc_.linebegin_ = GetPos();
     }
     else
         ++loc_.column_;
@@ -488,13 +443,13 @@ int Lexer::Next()
 
 int Lexer::Peek()
 {
-    int c = (uint8_t)(*p_);
-    if (c == '\\' && p_[1] == '\n')
+    int c = (uint8_t)GetChar();
+    if (c == '\\' && PeekChar() == '\n')
     {
-        p_ += 2;
+        Move(2);
         ++loc_.line_;
         loc_.column_ = 1;
-        loc_.lineBegin_ = p_;
+        loc_.linebegin_ = GetPos();
         return Peek();
     }
     return c;
@@ -505,11 +460,12 @@ int Lexer::Peek()
 // we never care about the pos of newline token
 void Lexer::PutBack()
 {
-    int c = *--p_;
-    if (c == '\n' && p_[-1] == '\\')
+    Move(-1);
+    int c = GetChar();
+    if (c == '\n' && PeekChar(-1) == '\\')
     {
         --loc_.line_;
-        --p_;
+        Move(-1);
         return PutBack();
     }
     else if (c == '\n')
@@ -521,16 +477,20 @@ void Lexer::PutBack()
 Token* Lexer::MakeToken(int tag)
 {
     tok_.tag_ = tag;
-    auto& str = tok_.str_;
-    str.resize(0);
-    const char* p = tok_.loc_.lineBegin_ + tok_.loc_.column_ - 1;
-    for (; p < p_; ++p)
+
+    auto curchar = GetPos();
+    auto firstchar = tok_.loc_.linebegin_ + tok_.loc_.column_ - 1;
+    MoveTo(firstchar);
+    tok_.str_ = GetChk(curchar - firstchar);
+    MoveTo(curchar);
+
+    int i = tok_.str_.find("\\\n");
+    while (i != tok_.str_.npos)
     {
-        if (p[0] == '\n' && p[-1] == '\\')
-            str.pop_back();
-        else
-            str.push_back(p[0]);
+        tok_.str_.replace(i, 2, "");
+        i = tok_.str_.find("\\\n");
     }
+
     return Token::GetToken(seq_, tok_);
 }
 
@@ -540,6 +500,6 @@ Token* Lexer::MakeToken(int tag)
 Token* Lexer::MakeNewLine()
 {
     tok_.tag_ = '\n';
-    tok_.str_ = std::string(p_, p_ + 1);
+    tok_.str_ = "\n";
     return Token::GetToken(seq_, tok_);
 }

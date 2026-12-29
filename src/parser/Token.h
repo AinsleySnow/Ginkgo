@@ -1,34 +1,28 @@
 #ifndef _TOKEN_H_
 #define _TOKEN_H_
 
-#include "messages/Error.h"
 #include "utils/Pool.h"
-
-#include <cassert>
-#include <cstring>
 #include <iostream>
-#include <list>
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 class Generator;
 class Parser;
 class Scanner;
 class Token;
-class TokenSequence;
+class TokenSeq;
 
 using HideSet = std::set<std::string>;
-using TokenList = std::list<const Token*>;
+using TokenList = std::vector<const Token*>;
 
-struct SourceLocation
+struct SrcLoc
 {
     const std::string* filename_;
-    const char* lineBegin_;
-    unsigned line_;
-    unsigned column_;
-
-    const char* Begin() const { return lineBegin_ + column_ - 1; }
+    std::streampos linebegin_;
+    unsigned line_ = 1;
+    unsigned column_ = 1;
 };
 
 class Token
@@ -203,17 +197,13 @@ public:
         NOTOK = -1,
     };
 
-    explicit Token(int tag) : tag_(tag) {}
-    Token(int tag, const SourceLocation& loc,
-        const std::string& str, bool ws = false)
-        : tag_(tag), ws_(ws), loc_(loc), str_(str) {
-    }
+    Token() {}
     Token(const Token& other) { *this = other; }
 
     static Token* GetToken(Pool<Token>*, int);
     static Token* GetToken(Pool<Token>*, const Token&);
     static Token* GetToken(Pool<Token>*, int,
-        const SourceLocation&, const std::string&,
+        const SrcLoc&, const std::string&,
         bool = false);
 
     Token& operator=(const Token& other)
@@ -225,13 +215,12 @@ public:
         hs_ = other.hs_ ? new HideSet(*other.hs_) : nullptr;
         return *this;
     }
-    virtual ~Token() {}
 
     // Token::NOTOK represents not a kw.
     static int KeyWordTag(const std::string& key)
     {
-        auto kwIter = kewordTypeMap_.find(key);
-        if (kewordTypeMap_.end() == kwIter)
+        auto kwIter = keywordtymap_.find(key);
+        if (keywordtymap_.end() == kwIter)
             return Token::NOTOK; // Not a key word type
         return kwIter->second;
     }
@@ -247,8 +236,8 @@ public:
     bool IsDecl() const { return CONST <= tag_ && tag_ <= REGISTER; }
     static const char* Lexeme(int tag)
     {
-        auto iter = tagLexemeMap_.find(tag);
-        if (iter == tagLexemeMap_.end())
+        auto iter = taglexmap_.find(tag);
+        if (iter == taglexmap_.end())
             return nullptr;
 
         return iter->second;
@@ -259,14 +248,14 @@ public:
     // 'ws_' standards for weither there is preceding white space
     // This is to simplify the '#' operator(stringize) in macro expansion
     bool ws_{ false };
-    SourceLocation loc_;
+    SrcLoc loc_;
 
     std::string str_;
     HideSet* hs_{ nullptr };
 
 private:
-    static const std::unordered_map<std::string, int> kewordTypeMap_;
-    static const std::unordered_map<int, const char*> tagLexemeMap_;
+    static const std::unordered_map<std::string, int> keywordtymap_;
+    static const std::unordered_map<int, const char*> taglexmap_;
 };
 
 #endif // _TOKEN_H_

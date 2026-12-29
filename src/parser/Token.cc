@@ -2,7 +2,7 @@
 #include <memory>
 
 
-const std::unordered_map<std::string, int> Token::kewordTypeMap_{
+const std::unordered_map<std::string, int> Token::keywordtymap_{
     { "auto", Token::AUTO },
     { "break", Token::BREAK },
     { "case", Token::CASE },
@@ -63,7 +63,7 @@ const std::unordered_map<std::string, int> Token::kewordTypeMap_{
     { "thread_local", Token::THREAD }
 };
 
-const std::unordered_map<int, const char*> Token::tagLexemeMap_{
+const std::unordered_map<int, const char*> Token::taglexmap_{
     { '(', "(" },
     { ')', ")" },
     { '[', "[" },
@@ -185,4 +185,4 @@ return raw
 Token* Token::GetToken(Pool<Token>* pool, int tag)              { GET_TOKEN_HELPER(tag); }
 Token* Token::GetToken(Pool<Token>* pool, const Token& other)   { GET_TOKEN_HELPER(other); }
 Token* Token::GetToken(Pool<Token>* pool, int tag,
-    const SourceLocation& loc, const std::string& str, bool ws) { GET_TOKEN_HELPER(tag, loc, str, ws); }
+    const SrcLoc& loc, const std::string& str, bool ws) { GET_TOKEN_HELPER(tag, loc, str, ws); }

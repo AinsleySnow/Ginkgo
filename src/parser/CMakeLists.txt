@@ -3,6 +3,11 @@ add_library(
     OBJECT
     lexer.cc
     yacc.cc
+    Encoding.cc
+    Lexer.cc
+    Parser.cc
+    Token.cc
+    TokenSeq.cc
 )
 
 target_precompile_headers(

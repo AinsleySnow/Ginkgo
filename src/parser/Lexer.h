@@ -1,50 +1,25 @@
 #ifndef _LEXER_H_
 #define _LEXER_H_
 
-#include "messages/Error.h"
+#include "messages/Msg.h"
 #include "parser/Token.h"
 #include "parser/Encoding.h"
-#include "parser/TokenSequence.h"
 #include <string>
-#include <cassert>
+#include <fstream>
+
+class TokenSeq;
 
 class Lexer
 {
 public:
-    explicit Lexer(TokenSequence* seq, const Token* tok)
-        : Lexer(seq, &tok->str_, tok->loc_) {}
-    Lexer(TokenSequence* seq, const std::string* text, const SourceLocation& loc)
-        : Lexer(seq, text, loc.filename_, loc.line_, loc.column_) {}
-    explicit Lexer(TokenSequence* seq,
-                   const std::string* text,
-                   const std::string* filename = nullptr,
-                   unsigned line = 1, unsigned column = 1)
-        : text_(text), tok_(Token::END), seq_(seq)
-    {
-        // TODO(wgtdkp): initialization
-        p_ = &(*text_)[0];
-        loc_ = { filename, p_, line, 1 };
-    }
+    Lexer(std::ifstream* f, const std::string* fn, TokenSeq* ts) :
+        file_(f), seq_(ts) { loc_.filename_ = fn; }
 
-    virtual ~Lexer() {}
-    Lexer(const Lexer& other) = delete;
-    Lexer& operator=(const Lexer& other) = delete;
-
-    // Scan plain text and generate tokens in ts.
-    // The param 'ts' need not be empty. If so, the tokens
-    // are inserted at the *header* of 'ts'.
-    // The param 'ws' tells if there is a leading white space
-    // before this token. It is only SkipComment() that will
-    // set this param.
-    Token* Scan(bool ws = false);
-    static std::string ScanHeadName(const Token* lhs, const Token* rhs);
+    Token* Scan(bool ws);
     Encoding ScanCharacter(int& val);
     Encoding ScanLiteral(std::string& val);
-    std::string ScanIdentifier();
 
 private:
-    friend class TokenSequence;
-
     Token* SkipIdentifier();
     Token* SkipNumber();
     Token* SkipLiteral();
@@ -56,12 +31,44 @@ private:
     int ScanHexEscaped();
     int ScanOctEscaped(int c);
     int ScanUCN(int len);
+
+    char GetChar() { char c; file_->get(c); return c; }
+    char PeekChar() { return file_->peek(); }
+    char PeekChar(int offset)
+    {
+        auto pos = file_->tellg();
+        file_->seekg(pos + offset);
+        char c = file_->peek();
+        file_->seekg(pos);
+        return c;
+    }
+
+    std::streampos GetPos() { return file_->tellg(); }
+    void Move(int c)
+    {
+        if (c > 0)
+            file_->ignore(c);
+        else if (c < 0)
+            for (int i = -c; i > 0; --i)
+                file_->unget();
+    }
+    void MoveTo(std::streampos pos) { file_->seekg(pos); }
+
+    std::string GetChk(int s)
+    {
+        char chunk[s];
+        file_->read(chunk, s);
+        return std::string(chunk);
+    }
+
     void SkipWhiteSpace();
     void SkipComment();
+
     bool IsUCN(int c) { return c == '\\' && (Test('u') || Test('U')); }
     bool IsOctal(int c) { return '0' <= c && c <= '7'; }
     int XDigit(int c);
-    bool Empty() const { return *p_ == 0; }
+
+    bool Empty() const { return file_->peek()== 0; }
     int Peek();
     bool Test(int c) { return Peek() == c; };
     int Next();
@@ -75,15 +82,13 @@ private:
         }
         return false;
     };
+
     void Mark() { tok_.loc_ = loc_; };
 
-    const std::string* text_{};
-    TokenSequence* seq_{};
-    SourceLocation loc_;
-    Token tok_;
-    const char* p_;
+    Token tok_{};
+    TokenSeq* seq_{};
+    std::ifstream* file_{};
+    SrcLoc loc_{};
 };
-
-std::string* ReadFile(const std::string& filename);
 
 #endif // _LEXER_H_
