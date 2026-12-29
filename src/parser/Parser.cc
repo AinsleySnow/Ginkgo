@@ -1,4 +1,6 @@
 #include "Parser.h"
+#include "messages/Msg.h"
+#include <cctype>
 
 FuncType* Parser::vaStartType_{ nullptr };
 FuncType* Parser::vaArgType_{ nullptr };
@@ -20,7 +22,7 @@ void Parser::ExitFunc()
         auto labelStmt = FindLabel(label->str_);
         if (labelStmt == nullptr)
         {
-            Message(*label, MsgType::error, MsgId::labelusednotdefined,
+            Message(*label, MsgType::error, MsgId::labelusednotdef,
                 label->str_.c_str());
         }
 
@@ -125,7 +127,7 @@ FuncDef* Parser::ParseFuncDef(Identifier* ident)
 
     if (funcDef->FuncType()->Complete())
     {
-        Message(*ts_.Peek(), MsgType::error, MsgId::redefinition, funcDef->Name().c_str());
+        Message(*ts_.Peek(), MsgType::error, MsgId::redef, funcDef->Name().c_str());
     }
 
     // TODO(wgtdkp): param checking
@@ -142,336 +144,195 @@ FuncDef* Parser::ParseFuncDef(Identifier* ident)
     return funcDef;
 }
 
-Expr* Parser::ParseExpr()
+ExprPtr Parser::ParseExpr()
 {
     return ParseCommaExpr();
 }
 
-Expr* Parser::ParseCommaExpr()
+ExprPtr Parser::ParseCommaExpr()
 {
     auto lhs = ParseAssignExpr();
-    auto tok = ts_.Peek();
     while (ts_.Try(','))
     {
         auto rhs = ParseAssignExpr();
-        lhs = BinaryOp::New(tok, lhs, rhs);
-
-        tok = ts_.Peek();
+        auto list = dynamic_cast<ExprList*>(lhs.get());
+        if (!list)
+        {
+            auto newList = std::make_unique<ExprList>();
+            newList->Append(std::move(lhs));
+            newList->Append(std::move(rhs));
+            lhs = std::move(newList);
+        }
+        else
+            list->Append(std::move(rhs));
     }
     return lhs;
 }
 
-Expr* Parser::ParsePrimaryExpr()
+ExprPtr Parser::ParsePrimaryExpr()
 {
-    if (ts_.Empty())
-    {
-        Message(*ts_.Peek(), MsgType::error, MsgId::prematureendofinput);
-    }
-
     auto tok = ts_.Next();
-    if (tok->tag_ == '(')
+
+    switch (tok->tag_)
+    {
+    case Token::IDENTIFIER:
+        return std::make_unique<IdentExpr>(tok->str_);
+
+    case Token::I_CONSTANT:
+    case Token::F_CONSTANT:
+    case Token::ENUMERATION_CONSTANT:
+    case Token::TRUE:
+    case Token::FALSE:
+    case Token::NULLPTR:
+        return ParseConstant(tok);
+
+    case Token::LITERAL:
+    case Token::FUNC_NAME:
+        return ConcatLiterals(tok);
+
+    case '(':
     {
         auto expr = ParseExpr();
         ts_.Expect(')');
         return expr;
     }
 
-    if (tok->IsIdentifier())
-    {
-        auto ident = curScope_->Find(tok);
-        if (ident)
-            return ident;
-        if (IsBuiltin(tok->str_))
-            return GetBuiltin(tok);
-        Message(*tok, MsgType::error, MsgId::undefinedsymbol, tok->str_.c_str());
-    }
-    else if (tok->IsConstant())
-    {
-        return ParseConstant(tok);
-    }
-    else if (tok->IsLiteral())
-    {
-        return ConcatLiterals(tok);
-    }
-    else if (tok->tag_ == Token::GENERIC)
-    {
+    case Token::GENERIC:
         return ParseGeneric();
-    }
 
-    Message(*tok, MsgType::error, MsgId::unexpectedtoken, tok->str_.c_str());
-    return nullptr; // Make compiler happy
-}
-
-static void ConvertLiteral(std::string& val, Encoding enc)
-{
-    switch (enc)
-    {
-    case Encoding::NONE:
-    case Encoding::UTF8:
-        break;
-    case Encoding::CHAR16:
-        ConvertToUTF16(val);
-        break;
-    case Encoding::CHAR32:
-    case Encoding::WCHAR:
-        ConvertToUTF32(val);
-        break;
+    default:
+        Message(*tok, MsgType::error, MsgId::unexptok, tok->str_.c_str());
+        return nullptr;
     }
 }
 
-Constant* Parser::ConcatLiterals(const Token* tok)
+ExprPtr Parser::ConcatLiterals(const Token* tok)
 {
-    auto val = new std::string;
-    auto enc = Scanner(tok).ScanLiteral(*val);
-    ConvertLiteral(*val, enc);
+    if (tok->tag_ == Token::FUNC_NAME)
+        return std::make_unique<StrExpr>("__func__");
+
+    std::string str = tok->str_;
     while (ts_.Test(Token::LITERAL))
-    {
-        auto nextTok = ts_.Next();
-        std::string nextVal;
-        auto nextEnc = Scanner(nextTok).ScanLiteral(nextVal);
-        ConvertLiteral(nextVal, nextEnc);
-        if (enc == Encoding::NONE)
-        {
-            ConvertLiteral(*val, nextEnc);
-            enc = nextEnc;
-        }
-        if (nextEnc != Encoding::NONE && nextEnc != enc)
-            Message(*nextTok, MsgType::error, MsgId::cannotconcatenate);
-        *val += nextVal;
-    }
-
-    int tag = T_CHAR;
-    switch (enc)
-    {
-    case Encoding::NONE:
-    case Encoding::UTF8:
-        tag = T_CHAR;
-        val->append(1, '\0');
-        break;
-    case Encoding::CHAR16:
-        tag = T_UNSIGNED | T_SHORT;
-        val->append(2, '\0');
-        break;
-    case Encoding::CHAR32:
-    case Encoding::WCHAR:
-        tag = T_UNSIGNED | T_INT;
-        val->append(4, '\0');
-        break;
-    }
-
-    return Constant::New(tok, tag, val);
+        str += ts_.Next()->str_;
+    return std::make_unique<StrExpr>(str);
 }
 
-Encoding Parser::ParseLiteral(std::string& str, const Token* tok)
+ExprPtr Parser::ParseConstant(const Token* tok)
 {
-    return Scanner(tok).ScanLiteral(str);
-}
-
-Constant* Parser::ParseConstant(const Token* tok)
-{
-    assert(tok->IsConstant());
-
+    const auto& str = tok->str_;
     if (tok->tag_ == Token::I_CONSTANT)
     {
+        if (str[0] == '\'' || str[0] == 'U' || str[0] == 'L' ||
+            str.substr(0, 1) == "u" || str.substr(0, 2) == "u8")
+            return ParseCharacter(tok);
         return ParseInteger(tok);
     }
-    else if (tok->tag_ == Token::C_CONSTANT)
-    {
-        return ParseCharacter(tok);
-    }
-    else
-    {
+
+    else if (tok->tag_ == Token::F_CONSTANT)
         return ParseFloat(tok);
-    }
+    else if (tok->tag_ == Token::ENUMERATION_CONSTANT)
+        return std::make_unique<EnumConst>(str);
+    else if (tok->tag_ == Token::TRUE)
+        return std::make_unique<ConstExpr>(true);
+    else if (tok->tag_ == Token::FALSE)
+        return std::make_unique<ConstExpr>(false);
+    else if (tok->tag_ == Token::NULLPTR)
+        return std::make_unique<ConstExpr>(static_cast<uint64_t>(0));
+
+    return nullptr;
 }
 
-Constant* Parser::ParseFloat(const Token* tok)
+ExprPtr Parser::ParseFloat(const Token* tok)
 {
     const auto& str = tok->str_;
-    size_t end = 0;
-    double val = 0.0;
-    try
-    {
-        val = stod(str, &end);
-    }
-    catch (const std::out_of_range& oor)
-    {
-        Message(*tok, MsgType::error, MsgId::floatoutofrange);
-    }
-
-    int tag = T_DOUBLE;
-    if (str[end] == 'f' || str[end] == 'F')
-    {
-        tag = T_FLOAT;
-        ++end;
-    }
-    else if (str[end] == 'l' || str[end] == 'L')
-    {
-        tag = T_LONG | T_DOUBLE;
-        ++end;
-    }
-    if (str[end] != 0)
-        Message(*tok, MsgType::error, MsgId::invalidsuffix);
-
-    return Constant::New(tok, tag, val);
+    if (std::isalpha(static_cast<unsigned char>(str.back())))
+        return std::make_unique<ConstExpr>(std::stod(str), str.back());
+    return std::make_unique<ConstExpr>(std::stod(str));
 }
 
-Constant* Parser::ParseCharacter(const Token* tok)
+ExprPtr Parser::ParseCharacter(const Token* tok)
 {
-    int val;
-    auto enc = Scanner(tok).ScanCharacter(val);
-
-    int tag;
-    switch (enc)
-    {
-    case Encoding::NONE:
-        val = (char)val;
-        tag = T_INT;
-        break;
-    case Encoding::CHAR16:
-        val = (char16_t)val;
-        tag = T_UNSIGNED | T_SHORT;
-        break;
-    case Encoding::WCHAR:
-    case Encoding::CHAR32:
-        tag = T_UNSIGNED | T_INT;
-        break;
-    default:
-        assert(false);
-    }
-    return Constant::New(tok, tag, static_cast<long>(val));
+    return std::make_unique<ConstExpr>(tok->str_);
 }
 
-Constant* Parser::ParseInteger(const Token* tok)
+ExprPtr Parser::ParseInteger(const Token* tok)
 {
-    const auto& str = tok->str_;
-    size_t end = 0;
-    long val = 0;
-    try
-    {
-        val = stoull(str, &end, 0);
-    }
-    catch (const std::out_of_range& oor)
-    {
-        Message(*tok, MsgType::error, MsgId::integeroutofrange);
-    }
+    std::string str = tok->str_;
+    str.erase(std::remove(str.begin(), str.end(), '\''), str.end());
 
-    int tag = 0;
-    for (; str[end]; ++end)
-    {
-        if (str[end] == 'u' || str[end] == 'U')
-        {
-            if (tag & T_UNSIGNED)
-                Message(*tok, MsgType::error, MsgId::invalidsuffix);
-            tag |= T_UNSIGNED;
-        }
-        else
-        {
-            if ((tag & T_LONG) || (tag & T_LLONG))
-                Message(*tok, MsgType::error, MsgId::invalidsuffix);
-            if (str[end + 1] == 'l' || str[end + 1] == 'L')
-            {
-                tag |= T_LLONG;
-                ++end;
-            }
-            else
-            {
-                tag |= T_LONG;
-            }
-        }
-    }
+    auto index = str.find_first_of("ulUL");
+    std::string suffix = "";
+    if (index != std::string::npos)
+        suffix = str.substr(index, str.length() - index);
 
-    bool decimal = ('1' <= str[0] && str[0] <= '9');
-    if (decimal)
+    int base = 10;
+    if (str.length() > 1 && str[0] == '0' && (str[1] == 'x' || str[1] == 'X'))
+        base = 16;
+    else if (str.length() > 1 && str[0] == '0' &&
+        (str[1] == 'b' || str[1] == 'B'))
+        base = 2;
+    else if (str.length() > 1 && str[0] == '0')
+        base = 8;
+
+    unsigned long num = 0;
+    auto end = str.length() - suffix.length();
+    if (base == 2)
     {
-        switch (tag)
+        for (std::size_t i = 2; i < end; ++i)
         {
-        case 0:
-            tag |= !(val & ~(long)INT_MAX) ? T_INT : T_LONG;
-            break;
-        case T_UNSIGNED:
-            tag |= !(val & ~(long)UINT_MAX) ? T_INT : T_LONG;
-            break;
-        case T_LONG:
-            break;
-        case T_UNSIGNED | T_LONG:
-            break;
+            num <<= 1;
+            if (str[i] == '1')
+                num |= 1;
         }
     }
     else
-    {
-        switch (tag)
-        {
-        case 0:
-            tag |= !(val & ~(long)INT_MAX) ? T_INT
-                : !(val & ~(long)UINT_MAX) ? T_UNSIGNED
-                : !(val & ~(long)LONG_MAX) ? T_LONG
-                : T_UNSIGNED | T_LONG;
-            break;
-        case T_UNSIGNED:
-            tag |= !(val & ~(long)UINT_MAX) ? T_INT : T_LONG;
-            break;
-        case T_LONG:
-            tag |= !(val & ~(long)LONG_MAX) ? 0 : T_UNSIGNED;
-            break;
-        case T_UNSIGNED | T_LONG:
-            break;
-        }
-    }
+        num = std::stoull(str.substr(0, end), nullptr, base);
 
-    return Constant::New(tok, tag, val);
+    return std::make_unique<ConstExpr>(num, base, suffix);
 }
 
-Expr* Parser::ParseGeneric()
+ExprPtr Parser::ParseGeneric()
 {
     ts_.Expect('(');
-    auto controlExpr = ParseAssignExpr();
+    ParseAssignExpr();
     ts_.Expect(',');
-    Expr* selectedExpr = nullptr;
-    bool isDefault = false;
-    while (true)
+
+    for (;;)
     {
         if (ts_.Try(Token::DEFAULT))
-        {
             ts_.Expect(':');
-            auto defaultExpr = ParseAssignExpr();
-            if (!selectedExpr)
-            {
-                selectedExpr = defaultExpr;
-                isDefault = true;
-            }
-        }
+
         else
         {
-            auto tok = ts_.Peek();
-            auto type = ParseTypeName();
+            ParseTypeName();
             ts_.Expect(':');
-            auto expr = ParseAssignExpr();
-            if (type->Compatible(*controlExpr->Type()))
-            {
-                if (selectedExpr && !isDefault)
-                {
-                    Message(*tok, MsgType::error, MsgId::morethanonegeneric);
-                }
-                selectedExpr = expr;
-                isDefault = false;
-            }
         }
+
+        ParseAssignExpr();
         if (!ts_.Try(','))
-        {
-            ts_.Expect(')');
             break;
-        }
     }
 
-    if (!selectedExpr)
-        Message(*ts_.Peek(), MsgType::error, MsgId::nocompatiblegeneric);
-    return selectedExpr;
+    ts_.Expect(')');
+    // TODO: no GenericExpr node; yacc leaves the result null.
+    return nullptr;
 }
 
-Expr* Parser::ParseGKVaArgExpr()
+ExprPtr Parser::ParseGKVaArgExpr()
 {
-    return nullptr;
+    ts_.Expect(Token::GKVAARG);
+    ts_.Expect('(');
+    auto expr = ParseAssignExpr();
+    ts_.Expect(',');
+    auto type = ParseTypeName();
+    ts_.Expect(')');
+
+    auto list = std::make_unique<ExprList>();
+    list->Append(std::move(expr));
+
+    return std::make_unique<CallExpr>(
+        std::make_unique<IdentExpr>("__Ginkgo_va_arg"),
+        std::move(list), std::move(type));
 }
 
 int Parser::ParseStorageClassSpecifiers()
@@ -496,25 +357,14 @@ QualType Parser::TryCompoundLiteral()
     return nullptr;
 }
 
-Expr* Parser::ParsePostfixExpr()
+ExprPtr Parser::ParsePostfixExpr()
 {
-    if (ts_.Peek()->IsEOF())
-    {
-        Message(*ts_.Peek(), MsgType::error, MsgId::prematureendofinput);
-    }
-
     if (ts_.Test(Token::GKVAARG))
         return ParsePostfixExprTail(ParseGKVaArgExpr());
 
-    auto type = TryCompoundLiteral();
-    if (type)
-    {
-        auto anony = ParseCompoundLiteral(type);
-        return ParsePostfixExprTail(anony);
-    }
-
+    // TODO: compound literal (no Expr node yet).
     auto primExpr = ParsePrimaryExpr();
-    return ParsePostfixExprTail(primExpr);
+    return ParsePostfixExprTail(std::move(primExpr));
 }
 
 Object* Parser::ParseCompoundLiteral(QualType type)
@@ -536,7 +386,7 @@ Object* Parser::ParseCompoundLiteral(QualType type)
 }
 
 // Return the constructed postfix expression
-Expr* Parser::ParsePostfixExprTail(Expr* lhs)
+ExprPtr Parser::ParsePostfixExprTail(ExprPtr lhs)
 {
     while (true)
     {
@@ -545,20 +395,20 @@ Expr* Parser::ParsePostfixExprTail(Expr* lhs)
         switch (tok->tag_)
         {
         case '[':
-            lhs = ParseSubScripting(lhs);
+            lhs = ParseSubScripting(std::move(lhs));
             break;
         case '(':
-            lhs = ParseFuncCall(lhs);
+            lhs = ParseFuncCall(std::move(lhs));
+            break;
+        case '.':
+            lhs = ParseMemberRef(tok, Tag::dot, std::move(lhs));
             break;
         case Token::PTR:
-            lhs = UnaryOp::New(Token::DEREF, lhs);
-            // Fall through
-        case '.':
-            lhs = ParseMemberRef(tok, '.', lhs);
+            lhs = ParseMemberRef(tok, Tag::arrow, std::move(lhs));
             break;
         case Token::INC:
         case Token::DEC:
-            lhs = ParsePostfixIncDec(tok, lhs);
+            lhs = ParsePostfixIncDec(tok, std::move(lhs));
             break;
         default:
             ts_.PutBack();
@@ -567,56 +417,53 @@ Expr* Parser::ParsePostfixExprTail(Expr* lhs)
     }
 }
 
-Expr* Parser::ParseSubScripting(Expr* lhs)
+ExprPtr Parser::ParseSubScripting(ExprPtr pointer)
 {
-    auto rhs = ParseExpr();
-    auto tok = ts_.Peek();
+    auto index = ParseExpr();
     ts_.Expect(']');
-    auto operand = BinaryOp::New(tok, '+', lhs, rhs);
-    return UnaryOp::New(Token::DEREF, operand);
+
+    return std::make_unique<ArrayExpr>(
+        std::move(pointer), std::move(index));
 }
 
-BinaryOp* Parser::ParseMemberRef(const Token* tok, int op, Expr* lhs)
+ExprPtr Parser::ParseMemberRef(const Token* tok, Tag op, ExprPtr lhs)
 {
-    auto memberName = ts_.Peek()->str_;
-    ts_.Expect(Token::IDENTIFIER);
-
-    auto structUnionType = lhs->Type()->ToStruct();
-    if (structUnionType == nullptr)
+    auto field = ts_.Next();
+    if (!field->IsIdentifierName())
     {
-        Message(*tok, MsgType::error, MsgId::structunionexpected);
+        Message(*field, MsgType::error, MsgId::exptoken,
+            "(identifier)", field->str_.c_str());
     }
 
-    auto rhs = structUnionType->GetMember(memberName);
-    if (rhs == nullptr)
-    {
-        Message(*tok, MsgType::error, MsgId::notamember,
-            memberName.c_str(), "[obj]");
-    }
-
-    return BinaryOp::New(tok, op, lhs, rhs);
+    return std::make_unique<AccessExpr>(
+        std::move(lhs), op, field->str_);
 }
 
-UnaryOp* Parser::ParsePostfixIncDec(const Token* tok, Expr* operand)
+ExprPtr Parser::ParsePostfixIncDec(const Token* tok, ExprPtr operand)
 {
-    auto op = tok->tag_ == Token::INC ? Token::POSTFIX_INC : Token::POSTFIX_DEC;
-    return UnaryOp::New(op, operand);
+    auto op = tok->tag_ == Token::INC ? Tag::postfix_inc : Tag::postfix_dec;
+    return std::make_unique<UnaryExpr>(op, std::move(operand));
 }
 
-FuncCall* Parser::ParseFuncCall(Expr* designator)
+ExprPtr Parser::ParseFuncCall(ExprPtr designator)
 {
-    FuncCall::ArgList args;
-    while (!ts_.Try(')'))
-    {
-        args.push_back(Expr::MayCast(ParseAssignExpr()));
-        if (!ts_.Test(')'))
-            ts_.Expect(',');
-    }
+    if (ts_.Try(')'))
+        return std::make_unique<CallExpr>(std::move(designator));
 
-    return FuncCall::New(designator, args);
+    auto args = std::make_unique<ExprList>();
+    for (;;)
+    {
+        args->Append(ParseAssignExpr());
+        if (!ts_.Try(','))
+            break;
+    }
+    ts_.Expect(')');
+
+    return std::make_unique<CallExpr>(
+        std::move(designator), std::move(args));
 }
 
-Expr* Parser::ParseUnaryExpr()
+ExprPtr Parser::ParseUnaryExpr()
 {
     auto tok = ts_.Next();
     switch (tok->tag_)
@@ -626,78 +473,76 @@ Expr* Parser::ParseUnaryExpr()
     case Token::SIZEOF:
         return ParseSizeof();
     case Token::INC:
-        return ParsePrefixIncDec(tok);
     case Token::DEC:
         return ParsePrefixIncDec(tok);
     case '&':
-        return ParseUnaryOp(tok, Token::ADDR);
+        return ParseUnaryOp(Tag::_and);
     case '*':
-        return ParseUnaryOp(tok, Token::DEREF);
+        return ParseUnaryOp(Tag::asterisk);
     case '+':
-        return ParseUnaryOp(tok, Token::PLUS);
+        return ParseUnaryOp(Tag::plus);
     case '-':
-        return ParseUnaryOp(tok, Token::MINUS);
+        return ParseUnaryOp(Tag::minus);
     case '~':
-        return ParseUnaryOp(tok, '~');
+        return ParseUnaryOp(Tag::tilde);
     case '!':
-        return ParseUnaryOp(tok, '!');
+        return ParseUnaryOp(Tag::exclamation);
     default:
         ts_.PutBack();
         return ParsePostfixExpr();
     }
 }
 
-Constant* Parser::ParseSizeof()
+ExprPtr Parser::ParseSizeof()
 {
-    QualType type(nullptr);
-    auto tok = ts_.Next();
-    if (tok->tag_ == '(' && IsTypeName(ts_.Peek()))
+    auto mark = ts_.Mark();
+    if (ts_.Try('(') && IsTypeName(ts_.Peek()))
     {
-        type = ParseTypeName();
+        auto type = ParseTypeName();
         ts_.Expect(')');
+        return std::make_unique<SzAlgnExpr>(
+            Tag::_sizeof, std::move(type));
     }
-    else
-    {
-        ts_.PutBack();
-        auto expr = ParseUnaryExpr();
-        type = expr->Type();
-    }
+    ts_.ResetTo(mark);
 
-    if (type->ToFunc() || type->ToVoid())
-    {
-    }
-    else if (!type->Complete())
-    {
-        Message(*tok, MsgType::error, MsgId::sizeofincompletetype);
-    }
-    long val = type->Width();
-    return Constant::New(tok, T_UNSIGNED | T_LONG, val);
+    auto expr = ParseUnaryExpr();
+    return std::make_unique<SzAlgnExpr>(
+        Tag::_sizeof, std::move(expr));
 }
 
-Constant* Parser::ParseAlignof()
+ExprPtr Parser::ParseAlignof()
 {
-    ts_.Expect('(');
-    auto tok = ts_.Peek();
-    auto type = ParseTypeName();
-    ts_.Expect(')');
+    auto mark = ts_.Mark();
+    if (ts_.Try('(') && IsTypeName(ts_.Peek()))
+    {
+        auto type = ParseTypeName();
+        ts_.Expect(')');
+        return std::make_unique<SzAlgnExpr>(
+            Tag::_alignof, std::move(type));
+    }
+    ts_.ResetTo(mark);
 
-    long val = type->Align();
-    return Constant::New(tok, T_UNSIGNED | T_LONG, val);
+    auto expr = ParseUnaryExpr();
+    return std::make_unique<SzAlgnExpr>(
+        Tag::_alignof, std::move(expr));
 }
 
-UnaryOp* Parser::ParsePrefixIncDec(const Token* tok)
+ExprPtr Parser::ParsePrefixIncDec(const Token* tok)
 {
     assert(tok->tag_ == Token::INC || tok->tag_ == Token::DEC);
 
-    auto op = tok->tag_ == Token::INC ? Token::PREFIX_INC : Token::PREFIX_DEC;
     auto operand = ParseUnaryExpr();
-    return UnaryOp::New(op, operand);
+    if (!operand->IsLVal())
+        Message(*tok, MsgType::error, MsgId::needlval);
+
+    auto op = tok->tag_ == Token::INC ? Tag::inc : Tag::dec;
+    return std::make_unique<UnaryExpr>(op, std::move(operand));
 }
 
-UnaryOp* Parser::ParseUnaryOp(const Token* tok, int op)
+ExprPtr Parser::ParseUnaryOp(Tag op)
 {
     auto operand = ParseCastExpr();
-    return UnaryOp::New(op, operand);
+    return std::make_unique<UnaryExpr>(op, std::move(operand));
 }
 
 QualType Parser::ParseTypeName()
@@ -708,273 +553,293 @@ QualType Parser::ParseTypeName()
     return type;
 }
 
-Expr* Parser::ParseCastExpr()
+ExprPtr Parser::ParseCastExpr()
 {
     auto tok = ts_.Next();
-    if (tok->tag_ == '(' && (IsTypeName(ts_.Peek()) ||
-        ts_.Peek()->IsStorageClassSpecifier()))
+    if (tok->tag_ == '(' && IsTypeName(ts_.Peek()))
     {
-        if (ts_.Peek()->IsStorageClassSpecifier())
-            ParseStorageClassSpecifiers();
-
         auto type = ParseTypeName();
         ts_.Expect(')');
-        if (ts_.Test('{'))
-        {
-            auto anony = ParseCompoundLiteral(type);
-            return ParsePostfixExprTail(anony);
-        }
         auto operand = ParseCastExpr();
-        return UnaryOp::New(Token::CAST, operand, type);
+        return std::make_unique<CastExpr>(
+            std::move(type), std::move(operand));
     }
 
     ts_.PutBack();
     return ParseUnaryExpr();
 }
 
-Expr* Parser::ParseMultiplicativeExpr()
+ExprPtr Parser::ParseMultiplicativeExpr()
 {
     auto lhs = ParseCastExpr();
-    auto tok = ts_.Next();
-    while (tok->tag_ == '*' || tok->tag_ == '/' || tok->tag_ == '%')
+    for (;;)
     {
+        auto tok = ts_.Next();
+        Tag op;
+        switch (tok->tag_)
+        {
+        case '*':
+            op = Tag::asterisk;
+            break;
+        case '/':
+            op = Tag::slash;
+            break;
+        case '%':
+            op = Tag::percent;
+            break;
+        default:
+            ts_.PutBack();
+            return lhs;
+        }
+
         auto rhs = ParseCastExpr();
-        lhs = BinaryOp::New(tok, lhs, rhs);
-
-        tok = ts_.Next();
+        lhs = std::make_unique<BinaryExpr>(
+            std::move(lhs), op, std::move(rhs));
     }
-
-    ts_.PutBack();
-    return lhs;
 }
 
-Expr* Parser::ParseAdditiveExpr()
+ExprPtr Parser::ParseAdditiveExpr()
 {
     auto lhs = ParseMultiplicativeExpr();
-    auto tok = ts_.Next();
-    while (tok->tag_ == '+' || tok->tag_ == '-')
+    for (;;)
     {
+        auto tok = ts_.Next();
+        Tag op;
+        switch (tok->tag_)
+        {
+        case '+':
+            op = Tag::plus;
+            break;
+        case '-':
+            op = Tag::minus;
+            break;
+        default:
+            ts_.PutBack();
+            return lhs;
+        }
+
         auto rhs = ParseMultiplicativeExpr();
-        lhs = BinaryOp::New(tok, lhs, rhs);
-
-        tok = ts_.Next();
+        lhs = std::make_unique<BinaryExpr>(
+            std::move(lhs), op, std::move(rhs));
     }
-
-    ts_.PutBack();
-    return lhs;
 }
 
-Expr* Parser::ParseShiftExpr()
+ExprPtr Parser::ParseShiftExpr()
 {
     auto lhs = ParseAdditiveExpr();
-    auto tok = ts_.Next();
-    while (tok->tag_ == Token::LEFT || tok->tag_ == Token::RIGHT)
+    for (;;)
     {
+        auto tok = ts_.Next();
+        Tag op;
+        switch (tok->tag_)
+        {
+        case Token::LEFT:
+            op = Tag::lshift;
+            break;
+        case Token::RIGHT:
+            op = Tag::rshift;
+            break;
+        default:
+            ts_.PutBack();
+            return lhs;
+        }
+
         auto rhs = ParseAdditiveExpr();
-        lhs = BinaryOp::New(tok, lhs, rhs);
-
-        tok = ts_.Next();
+        lhs = std::make_unique<BinaryExpr>(
+            std::move(lhs), op, std::move(rhs));
     }
-
-    ts_.PutBack();
-    return lhs;
 }
 
-Expr* Parser::ParseRelationalExpr()
+ExprPtr Parser::ParseRelationalExpr()
 {
     auto lhs = ParseShiftExpr();
-    auto tok = ts_.Next();
-    while (tok->tag_ == Token::LE || tok->tag_ == Token::GE || tok->tag_ == '<' || tok->tag_ == '>')
+    for (;;)
     {
+        auto tok = ts_.Next();
+        Tag op;
+        switch (tok->tag_)
+        {
+        case '<':
+            op = Tag::lessthan;
+            break;
+        case '>':
+            op = Tag::greathan;
+            break;
+        case Token::LE:
+            op = Tag::lessequal;
+            break;
+        case Token::GE:
+            op = Tag::greatequal;
+            break;
+        default:
+            ts_.PutBack();
+            return lhs;
+        }
+
         auto rhs = ParseShiftExpr();
-        lhs = BinaryOp::New(tok, lhs, rhs);
-
-        tok = ts_.Next();
+        lhs = std::make_unique<BinaryExpr>(
+            std::move(lhs), op, std::move(rhs));
     }
-
-    ts_.PutBack();
-    return lhs;
 }
 
-Expr* Parser::ParseEqualityExpr()
+ExprPtr Parser::ParseEqualityExpr()
 {
     auto lhs = ParseRelationalExpr();
-    auto tok = ts_.Next();
-    while (tok->tag_ == Token::EQ || tok->tag_ == Token::NE)
+    for (;;)
     {
+        auto tok = ts_.Next();
+        Tag op;
+        switch (tok->tag_)
+        {
+        case Token::EQ:
+            op = Tag::equal;
+            break;
+        case Token::NE:
+            op = Tag::notequal;
+            break;
+        default:
+            ts_.PutBack();
+            return lhs;
+        }
+
         auto rhs = ParseRelationalExpr();
-        lhs = BinaryOp::New(tok, lhs, rhs);
-
-        tok = ts_.Next();
+        lhs = std::make_unique<BinaryExpr>(
+            std::move(lhs), op, std::move(rhs));
     }
-
-    ts_.PutBack();
-    return lhs;
 }
 
-Expr* Parser::ParseBitiwiseAndExpr()
+ExprPtr Parser::ParseBitiwiseAndExpr()
 {
     auto lhs = ParseEqualityExpr();
-    auto tok = ts_.Peek();
     while (ts_.Try('&'))
     {
         auto rhs = ParseEqualityExpr();
-        lhs = BinaryOp::New(tok, lhs, rhs);
-
-        tok = ts_.Peek();
+        lhs = std::make_unique<BinaryExpr>(
+            std::move(lhs), Tag::_and, std::move(rhs));
     }
-
     return lhs;
 }
 
-Expr* Parser::ParseBitwiseXorExpr()
+ExprPtr Parser::ParseBitwiseXorExpr()
 {
     auto lhs = ParseBitiwiseAndExpr();
-    auto tok = ts_.Peek();
     while (ts_.Try('^'))
     {
         auto rhs = ParseBitiwiseAndExpr();
-        lhs = BinaryOp::New(tok, lhs, rhs);
-
-        tok = ts_.Peek();
+        lhs = std::make_unique<BinaryExpr>(
+            std::move(lhs), Tag::_xor, std::move(rhs));
     }
-
     return lhs;
 }
 
-Expr* Parser::ParseBitwiseOrExpr()
+ExprPtr Parser::ParseBitwiseOrExpr()
 {
     auto lhs = ParseBitwiseXorExpr();
-    auto tok = ts_.Peek();
     while (ts_.Try('|'))
     {
         auto rhs = ParseBitwiseXorExpr();
-        lhs = BinaryOp::New(tok, lhs, rhs);
-
-        tok = ts_.Peek();
+        lhs = std::make_unique<BinaryExpr>(
+            std::move(lhs), Tag::_or, std::move(rhs));
     }
-
     return lhs;
 }
 
-Expr* Parser::ParseLogicalAndExpr()
+ExprPtr Parser::ParseLogicalAndExpr()
 {
     auto lhs = ParseBitwiseOrExpr();
-    auto tok = ts_.Peek();
     while (ts_.Try(Token::LOGICAL_AND))
     {
         auto rhs = ParseBitwiseOrExpr();
-        lhs = BinaryOp::New(tok, lhs, rhs);
-
-        tok = ts_.Peek();
+        lhs = std::make_unique<LogicalExpr>(
+            std::move(lhs), Tag::logical_and, std::move(rhs));
     }
-
     return lhs;
 }
 
-Expr* Parser::ParseLogicalOrExpr()
+ExprPtr Parser::ParseLogicalOrExpr()
 {
     auto lhs = ParseLogicalAndExpr();
-    auto tok = ts_.Peek();
     while (ts_.Try(Token::LOGICAL_OR))
     {
         auto rhs = ParseLogicalAndExpr();
-        lhs = BinaryOp::New(tok, lhs, rhs);
-
-        tok = ts_.Peek();
+        lhs = std::make_unique<LogicalExpr>(
+            std::move(lhs), Tag::logical_or, std::move(rhs));
     }
-
     return lhs;
 }
 
-Expr* Parser::ParseConditionalExpr()
+ExprPtr Parser::ParseConditionalExpr()
 {
     auto cond = ParseLogicalOrExpr();
-    auto tok = ts_.Peek();
-    if (ts_.Try('?'))
-    {
-        // Non-standard GNU extension
-        // a ?: b equals a ? a: c
-        auto exprTrue = ts_.Test(':') ? cond : ParseExpr();
-        ts_.Expect(':');
-        auto exprFalse = ParseConditionalExpr();
+    if (!ts_.Try('?'))
+        return cond;
 
-        return ConditionalOp::New(tok, cond, exprTrue, exprFalse);
-    }
-
-    return cond;
+    auto exprTrue = ParseExpr();
+    ts_.Expect(':');
+    auto exprFalse = ParseConditionalExpr();
+    return std::make_unique<CondExpr>(
+        std::move(cond), std::move(exprTrue), std::move(exprFalse));
 }
 
-Expr* Parser::ParseAssignExpr()
+ExprPtr Parser::ParseAssignExpr()
 {
-    // Yes, I know the lhs should be unary expression,
-    // let it handled by type checking
-    Expr* lhs = ParseConditionalExpr();
-    Expr* rhs;
-
+    auto lhs = ParseConditionalExpr();
     auto tok = ts_.Next();
+    Tag op;
     switch (tok->tag_)
     {
+    case '=':
+        op = Tag::assign;
+        break;
+
     case Token::MUL_ASSIGN:
-        rhs = ParseAssignExpr();
-        rhs = BinaryOp::New(tok, '*', lhs, rhs);
+        op = Tag::mul_assign;
         break;
 
     case Token::DIV_ASSIGN:
-        rhs = ParseAssignExpr();
-        rhs = BinaryOp::New(tok, '/', lhs, rhs);
+        op = Tag::div_assign;
         break;
 
     case Token::MOD_ASSIGN:
-        rhs = ParseAssignExpr();
-        rhs = BinaryOp::New(tok, '%', lhs, rhs);
+        op = Tag::mod_assign;
         break;
 
     case Token::ADD_ASSIGN:
-        rhs = ParseAssignExpr();
-        rhs = BinaryOp::New(tok, '+', lhs, rhs);
+        op = Tag::add_assign;
         break;
 
     case Token::SUB_ASSIGN:
-        rhs = ParseAssignExpr();
-        rhs = BinaryOp::New(tok, '-', lhs, rhs);
+        op = Tag::sub_assign;
         break;
 
     case Token::LEFT_ASSIGN:
-        rhs = ParseAssignExpr();
-        rhs = BinaryOp::New(tok, Token::LEFT, lhs, rhs);
+        op = Tag::left_assign;
         break;
 
     case Token::RIGHT_ASSIGN:
-        rhs = ParseAssignExpr();
-        rhs = BinaryOp::New(tok, Token::RIGHT, lhs, rhs);
+        op = Tag::right_assign;
         break;
 
     case Token::AND_ASSIGN:
-        rhs = ParseAssignExpr();
-        rhs = BinaryOp::New(tok, '&', lhs, rhs);
+        op = Tag::and_assign;
         break;
 
     case Token::XOR_ASSIGN:
-        rhs = ParseAssignExpr();
-        rhs = BinaryOp::New(tok, '^', lhs, rhs);
+        op = Tag::xor_assign;
         break;
 
     case Token::OR_ASSIGN:
-        rhs = ParseAssignExpr();
-        rhs = BinaryOp::New(tok, '|', lhs, rhs);
-        break;
-
-    case '=':
-        rhs = ParseAssignExpr();
+        op = Tag::or_assign;
         break;
 
     default:
         ts_.PutBack();
-        return lhs; // Could be constant
+        return lhs;
     }
 
-    return BinaryOp::New(tok, '=', lhs, rhs);
+    auto rhs = ParseAssignExpr();
+    return std::make_unique<AssignExpr>(
+        std::move(lhs), op, std::move(rhs));
 }
 
 void Parser::ParseStaticAssert()
@@ -1077,9 +942,9 @@ QualType Parser::ParseBitIntSpecifier()
 static void EnsureAndSetStorageSpec(const Token* tok, int* storage, int spec)
 {
     if (!storage)
-        Message(*tok, MsgType::error, MsgId::unexpectedstoragespecifier);
+        Message(*tok, MsgType::error, MsgId::unexpstoragespec);
     if (*storage != 0)
-        Message(*tok, MsgType::error, MsgId::duplicatedstoragespecifier);
+        Message(*tok, MsgType::error, MsgId::dupstoragespec);
     *storage |= spec;
 }
 
@@ -1110,13 +975,13 @@ QualType Parser::ParseDeclSpec(int* storageSpec, int* funcSpec, int* alignSpec)
             // Function specifier
         case Token::INLINE:
             if (!funcSpec)
-                Message(*tok, MsgType::error, MsgId::unexpectedfunctionspecifier);
+                Message(*tok, MsgType::error, MsgId::unexpfunctionspec);
             *funcSpec |= F_INLINE;
             break;
 
         case Token::NORETURN:
             if (!funcSpec)
-                Message(*tok, MsgType::error, MsgId::unexpectedfunctionspecifier);
+                Message(*tok, MsgType::error, MsgId::unexpfunctionspec);
             *funcSpec |= F_NORETURN;
             break;
 
@@ -1124,7 +989,7 @@ QualType Parser::ParseDeclSpec(int* storageSpec, int* funcSpec, int* alignSpec)
         case Token::ALIGNAS:
         {
             if (!alignSpec)
-                Message(*tok, MsgType::error, MsgId::unexpectedalignmentspecifier);
+                Message(*tok, MsgType::error, MsgId::unexpalignspec);
             auto align = ParseAlignas();
             if (align)
                 *alignSpec = align;
@@ -1142,17 +1007,17 @@ QualType Parser::ParseDeclSpec(int* storageSpec, int* funcSpec, int* alignSpec)
 
         case Token::STATIC:
             if (!storageSpec)
-                Message(*tok, MsgType::error, MsgId::unexpectedfunctionspecifier);
+                Message(*tok, MsgType::error, MsgId::unexpfunctionspec);
             if (*storageSpec & ~S_THREAD)
-                Message(*tok, MsgType::error, MsgId::duplicatedstoragespecifier);
+                Message(*tok, MsgType::error, MsgId::dupstoragespec);
             *storageSpec |= S_STATIC;
             break;
 
         case Token::THREAD:
             if (!storageSpec)
-                Message(*tok, MsgType::error, MsgId::unexpectedfunctionspecifier);
+                Message(*tok, MsgType::error, MsgId::unexpfunctionspec);
             if (*storageSpec & ~COMP_THREAD)
-                Message(*tok, MsgType::error, MsgId::duplicatedstoragespecifier);
+                Message(*tok, MsgType::error, MsgId::dupstoragespec);
             *storageSpec |= S_THREAD;
             break;
 
@@ -1178,67 +1043,67 @@ QualType Parser::ParseDeclSpec(int* storageSpec, int* funcSpec, int* alignSpec)
             // Type specifier
         case Token::SIGNED:
             if (typeSpec & ~COMP_SIGNED)
-                Message(*tok, MsgType::error, MsgId::twoormoredatatypes);
+                Message(*tok, MsgType::error, MsgId::twoormoredatatys);
             typeSpec |= T_SIGNED;
             break;
 
         case Token::UNSIGNED:
             if (typeSpec & ~COMP_UNSIGNED)
-                Message(*tok, MsgType::error, MsgId::twoormoredatatypes);
+                Message(*tok, MsgType::error, MsgId::twoormoredatatys);
             typeSpec |= T_UNSIGNED;
             break;
 
         case Token::VOID:
             if (typeSpec & ~0)
-                Message(*tok, MsgType::error, MsgId::twoormoredatatypes);
+                Message(*tok, MsgType::error, MsgId::twoormoredatatys);
             typeSpec |= T_VOID;
             break;
 
         case Token::CHAR:
             if (typeSpec & ~COMP_CHAR)
-                Message(*tok, MsgType::error, MsgId::twoormoredatatypes);
+                Message(*tok, MsgType::error, MsgId::twoormoredatatys);
             typeSpec |= T_CHAR;
             break;
 
         case Token::SHORT:
             if (typeSpec & ~COMP_SHORT)
-                Message(*tok, MsgType::error, MsgId::twoormoredatatypes);
+                Message(*tok, MsgType::error, MsgId::twoormoredatatys);
             typeSpec |= T_SHORT;
             break;
 
         case Token::INT:
             if (typeSpec & ~COMP_INT)
-                Message(*tok, MsgType::error, MsgId::twoormoredatatypes);
+                Message(*tok, MsgType::error, MsgId::twoormoredatatys);
             typeSpec |= T_INT;
             break;
 
         case Token::LONG:
             if (typeSpec & ~COMP_LONG)
-                Message(*tok, MsgType::error, MsgId::twoormoredatatypes);
+                Message(*tok, MsgType::error, MsgId::twoormoredatatys);
             TypeLL(typeSpec);
             break;
 
         case Token::FLOAT:
             if (typeSpec & ~T_COMPLEX)
-                Message(*tok, MsgType::error, MsgId::twoormoredatatypes);
+                Message(*tok, MsgType::error, MsgId::twoormoredatatys);
             typeSpec |= T_FLOAT;
             break;
 
         case Token::DOUBLE:
             if (typeSpec & ~COMP_DOUBLE)
-                Message(*tok, MsgType::error, MsgId::twoormoredatatypes);
+                Message(*tok, MsgType::error, MsgId::twoormoredatatys);
             typeSpec |= T_DOUBLE;
             break;
 
         case Token::BOOL:
             if (typeSpec != 0)
-                Message(*tok, MsgType::error, MsgId::twoormoredatatypes);
+                Message(*tok, MsgType::error, MsgId::twoormoredatatys);
             typeSpec |= T_BOOL;
             break;
 
         case Token::COMPLEX:
             if (typeSpec & ~COMP_COMPLEX)
-                Message(*tok, MsgType::error, MsgId::twoormoredatatypes);
+                Message(*tok, MsgType::error, MsgId::twoormoredatatys);
             typeSpec |= T_COMPLEX;
             break;
 
@@ -1256,14 +1121,14 @@ QualType Parser::ParseDeclSpec(int* storageSpec, int* funcSpec, int* alignSpec)
         case Token::STRUCT:
         case Token::UNION:
             if (typeSpec & ~0)
-                Message(*tok, MsgType::error, MsgId::twoormoredatatypes);
+                Message(*tok, MsgType::error, MsgId::twoormoredatatys);
             type = ParseStructUnionSpec(Token::STRUCT == tok->tag_);
             typeSpec |= T_STRUCT_UNION;
             break;
 
         case Token::ENUM:
             if (typeSpec != 0)
-                Message(*tok, MsgType::error, MsgId::twoormoredatatypes);
+                Message(*tok, MsgType::error, MsgId::twoormoredatatys);
             type = ParseEnumSpec();
             typeSpec |= T_ENUM;
             break;
@@ -1309,7 +1174,7 @@ end_of_loop:
         switch (typeSpec)
         {
         case 0:
-            Message(*tok, MsgType::error, MsgId::expecttypespecifier);
+            Message(*tok, MsgType::error, MsgId::exptyspec);
             break;
 
         case T_VOID:
@@ -1352,7 +1217,7 @@ int Parser::ParseAlignas()
         ts_.Expect(')');
     }
     if (align < 0 || ((align - 1) & align))
-        Message(*tok, MsgType::error, MsgId::alignmentnotpowerof2);
+        Message(*tok, MsgType::error, MsgId::alignnotpowerof2);
     return align;
 }
 
@@ -2121,7 +1986,7 @@ QualType Parser::ParseAbstractDeclarator(QualType type)
     type = tokenTypePair.second;
     if (tok)
     { // Not a abstract declarator!
-        Message(*tok, MsgType::error, MsgId::unexpectedidentifier, tok->str_.c_str());
+        Message(*tok, MsgType::error, MsgId::unexpidentifier, tok->str_.c_str());
     }
     return type;
 }
@@ -2136,7 +2001,7 @@ Identifier* Parser::ParseDirectDeclarator(QualType type,
     type = tokenTypePair.second;
     if (tok == nullptr)
     {
-        Message(*errTok_, MsgType::error, MsgId::expectidentifier);
+        Message(*errTok_, MsgType::error, MsgId::expident);
     }
 
     return ProcessDeclarator(tok, type, storageSpec, funcSpec, align);

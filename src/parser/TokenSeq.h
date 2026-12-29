@@ -94,11 +94,12 @@ private:
     std::unique_ptr<std::ifstream> file_{};
     std::unique_ptr<Lexer> lexer_{};
 
-    std::vector<const Token*> tokList_{};
-    std::size_t begin_{ 0 };
-    bool exhausted_{ false };
     CheckType checktype_{};
-    int exceed_end_{ 0 };
+    std::vector<const Token*> tokList_{};
+
+    std::size_t begin_{};
+    int exceed_end_{};
+    bool exhausted_{};
 };
 
 #endif // _TOKEN_SEQUENCE_H_

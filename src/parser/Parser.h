@@ -2,8 +2,6 @@
 #define _PARSER_H_
 
 #include <algorithm>
-#include <cstdio>
-#include <cctype>
 #include <map>
 #include <memory>
 #include <string>
@@ -14,22 +12,13 @@
 #include "ast/Declaration.h"
 #include "ast/Expression.h"
 #include "ast/Statement.h"
-#include "ast/Tag.h"
-#include "messages/Msg.h"
-#include "parser/Encoding.h"
 #include "parser/TokenSeq.h"
 
 using TokenTypePair = std::pair<const Token*, QualType>;
+using ExprPtr = std::unique_ptr<Expr>;
 
 class Parser
 {
-    using LiteralList = std::vector<Constant*>;
-    using StaticObjectList = std::vector<Object*>;
-    using CaseLabelList = std::vector<std::pair<Constant*, LabelStmt*>>;
-    using LabelJumpList = std::list<std::pair<const Token*, JumpStmt*>>;
-    using LabelMap = std::map<std::string, LabelStmt*>;
-    friend class Generator;
-
 public:
     explicit Parser(const TokenSeq& ts)
         : unit_(TranslationUnit::New()),
@@ -46,16 +35,13 @@ public:
         ts_.SetParser(this);
     }
 
-    ~Parser() {}
-
-    Constant* ParseConstant(const Token* tok);
-    Constant* ParseFloat(const Token* tok);
-    Constant* ParseInteger(const Token* tok);
-    Constant* ParseCharacter(const Token* tok);
-    Encoding ParseLiteral(std::string& str, const Token* tok);
-    Constant* ConcatLiterals(const Token* tok);
-    Expr* ParseGeneric();
-    Expr* ParseGKVaArgExpr();
+    ExprPtr ParseConstant(const Token* tok);
+    ExprPtr ParseFloat(const Token* tok);
+    ExprPtr ParseInteger(const Token* tok);
+    ExprPtr ParseCharacter(const Token* tok);
+    ExprPtr ConcatLiterals(const Token* tok);
+    ExprPtr ParseGeneric();
+    ExprPtr ParseGKVaArgExpr();
 
     void Parse();
     void ParseTranslationUnit();
@@ -63,38 +49,38 @@ public:
     FuncDef* ParseFuncDef(Identifier* ident);
 
     // Expressions
-    Expr* ParseExpr();
-    Expr* ParsePrimaryExpr();
+    ExprPtr ParseExpr();
+    ExprPtr ParsePrimaryExpr();
     QualType TryCompoundLiteral();
     Object* ParseCompoundLiteral(QualType type);
-    Expr* ParsePostfixExpr();
-    Expr* ParsePostfixExprTail(Expr* primExpr);
-    Expr* ParseSubScripting(Expr* pointer);
-    BinaryOp* ParseMemberRef(const Token* tok, int op, Expr* lhs);
-    UnaryOp* ParsePostfixIncDec(const Token* tok, Expr* operand);
-    FuncCall* ParseFuncCall(Expr* caller);
+    ExprPtr ParsePostfixExpr();
+    ExprPtr ParsePostfixExprTail(ExprPtr primExpr);
+    ExprPtr ParseSubScripting(ExprPtr pointer);
+    ExprPtr ParseMemberRef(const Token* tok, Tag op, ExprPtr lhs);
+    ExprPtr ParsePostfixIncDec(const Token* tok, ExprPtr operand);
+    ExprPtr ParseFuncCall(ExprPtr caller);
 
-    Expr* ParseUnaryExpr();
-    Constant* ParseSizeof();
-    Constant* ParseAlignof();
-    UnaryOp* ParsePrefixIncDec(const Token* tok);
-    UnaryOp* ParseUnaryOp(const Token* tok, int op);
+    ExprPtr ParseUnaryExpr();
+    ExprPtr ParseSizeof();
+    ExprPtr ParseAlignof();
+    ExprPtr ParsePrefixIncDec(const Token* tok);
+    ExprPtr ParseUnaryOp(Tag op);
 
     QualType ParseTypeName();
-    Expr* ParseCastExpr();
-    Expr* ParseMultiplicativeExpr();
-    Expr* ParseAdditiveExpr();
-    Expr* ParseShiftExpr();
-    Expr* ParseRelationalExpr();
-    Expr* ParseEqualityExpr();
-    Expr* ParseBitiwiseAndExpr();
-    Expr* ParseBitwiseXorExpr();
-    Expr* ParseBitwiseOrExpr();
-    Expr* ParseLogicalAndExpr();
-    Expr* ParseLogicalOrExpr();
-    Expr* ParseConditionalExpr();
-    Expr* ParseCommaExpr();
-    Expr* ParseAssignExpr();
+    ExprPtr ParseCastExpr();
+    ExprPtr ParseMultiplicativeExpr();
+    ExprPtr ParseAdditiveExpr();
+    ExprPtr ParseShiftExpr();
+    ExprPtr ParseRelationalExpr();
+    ExprPtr ParseEqualityExpr();
+    ExprPtr ParseBitiwiseAndExpr();
+    ExprPtr ParseBitwiseXorExpr();
+    ExprPtr ParseBitwiseOrExpr();
+    ExprPtr ParseLogicalAndExpr();
+    ExprPtr ParseLogicalOrExpr();
+    ExprPtr ParseConditionalExpr();
+    ExprPtr ParseCommaExpr();
+    ExprPtr ParseAssignExpr();
 
     // Declarations
     CompoundStmt* ParseDecl();
@@ -204,7 +190,7 @@ public:
 
         return false;
     }
-    void EnsureInteger(Expr* expr)
+    void EnsureInteger(ExprPtr expr)
     {
         if (!expr->Type()->IsInteger())
         {
