@@ -55,9 +55,11 @@ public:
     Encoding ParseLiteral(std::string& str, const Token* tok);
     Constant* ConcatLiterals(const Token* tok);
     Expr* ParseGeneric();
+    Expr* ParseGKVaArgExpr();
 
     void Parse();
     void ParseTranslationUnit();
+    void ParsePreprocessInstruction();
     FuncDef* ParseFuncDef(Identifier* ident);
 
     // Expressions
@@ -100,10 +102,15 @@ public:
     QualType ParseDeclSpec(int* storageSpec, int* funcSpec, int* alignSpec);
     QualType ParseSpecQual();
     int ParseAlignas();
+    QualType ParseTypeofSpecifier();
+    QualType ParseAtomicTypeSpecifier();
+    QualType ParseBitIntSpecifier();
+    int ParseStorageClassSpecifiers();
     Type* ParseStructUnionSpec(bool isStruct);
     StructType* ParseStructUnionDecl(StructType* type);
     void ParseBitField(StructType* structType, const Token* tok, QualType type);
     Type* ParseEnumSpec();
+    QualType ParseEnumTypeSpecifier();
     Type* ParseEnumerator(ArithmType* type);
     int ParseQual();
     QualType ParsePointer(QualType typePointedTo);
@@ -166,6 +173,11 @@ public:
     void TryAttributeSpecList();
     void ParseAttributeSpec();
     void ParseAttribute();
+    void ParseAttributeSpecifierSequence();
+    // Parses leading C23 attributes; returns true when they form a
+    // standalone attribute declaration, i.e. the trailing ';' is consumed.
+    // Otherwise the following declaration is left to the caller.
+    bool ParseAttributeDeclaration();
     bool IsTypeName(const Token* tok) const
     {
         if (tok->IsTypeSpecQual())

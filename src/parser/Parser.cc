@@ -54,7 +54,18 @@ void Parser::ParseTranslationUnit()
 {
     while (!ts_.Peek()->IsEOF())
     {
-        if (ts_.Try(Token::STATIC_ASSERT))
+        if (ts_.Test('#'))
+        {
+            ParsePreprocessInstruction();
+            continue;
+        }
+
+        if (ts_.Test('[') && ts_.Peek2()->tag_ == '[' &&
+            ParseAttributeDeclaration())
+        {
+            continue;
+        }
+        else if (ts_.Try(Token::STATIC_ASSERT))
         {
             ParseStaticAssert();
             continue;
@@ -102,6 +113,10 @@ void Parser::ParseTranslationUnit()
             ts_.Expect(';');
         }
     }
+}
+
+void Parser::ParsePreprocessInstruction()
+{
 }
 
 FuncDef* Parser::ParseFuncDef(Identifier* ident)
@@ -454,11 +469,25 @@ Expr* Parser::ParseGeneric()
     return selectedExpr;
 }
 
+Expr* Parser::ParseGKVaArgExpr()
+{
+    return nullptr;
+}
+
+int Parser::ParseStorageClassSpecifiers()
+{
+    return 0;
+}
+
 QualType Parser::TryCompoundLiteral()
 {
     auto mark = ts_.Mark();
-    if (ts_.Try('(') && IsTypeName(ts_.Peek()))
+    if (ts_.Try('(') && (IsTypeName(ts_.Peek()) ||
+        ts_.Peek()->IsStorageClassSpecifier()))
     {
+        if (ts_.Peek()->IsStorageClassSpecifier())
+            ParseStorageClassSpecifiers();
+
         auto type = ParseTypeName();
         if (ts_.Try(')') && ts_.Test('{'))
             return type;
@@ -473,6 +502,9 @@ Expr* Parser::ParsePostfixExpr()
     {
         Message(*ts_.Peek(), MsgType::error, MsgId::prematureendofinput);
     }
+
+    if (ts_.Test(Token::GKVAARG))
+        return ParsePostfixExprTail(ParseGKVaArgExpr());
 
     auto type = TryCompoundLiteral();
     if (type)
@@ -679,8 +711,12 @@ QualType Parser::ParseTypeName()
 Expr* Parser::ParseCastExpr()
 {
     auto tok = ts_.Next();
-    if (tok->tag_ == '(' && IsTypeName(ts_.Peek()))
+    if (tok->tag_ == '(' && (IsTypeName(ts_.Peek()) ||
+        ts_.Peek()->IsStorageClassSpecifier()))
     {
+        if (ts_.Peek()->IsStorageClassSpecifier())
+            ParseStorageClassSpecifiers();
+
         auto type = ParseTypeName();
         ts_.Expect(')');
         if (ts_.Test('{'))
@@ -960,7 +996,12 @@ void Parser::ParseStaticAssert()
 CompoundStmt* Parser::ParseDecl()
 {
     StmtList stmts;
-    if (ts_.Try(Token::STATIC_ASSERT))
+    if (ts_.Test('[') && ts_.Peek2()->tag_ == '[' &&
+        ParseAttributeDeclaration())
+    {
+        return CompoundStmt::New(stmts);
+    }
+    else if (ts_.Try(Token::STATIC_ASSERT))
     {
         ParseStaticAssert();
     }
@@ -1018,6 +1059,21 @@ QualType Parser::ParseSpecQual()
     return ParseDeclSpec(nullptr, nullptr, nullptr);
 }
 
+QualType Parser::ParseTypeofSpecifier()
+{
+    return {};
+}
+
+QualType Parser::ParseAtomicTypeSpecifier()
+{
+    return {};
+}
+
+QualType Parser::ParseBitIntSpecifier()
+{
+    return {};
+}
+
 static void EnsureAndSetStorageSpec(const Token* tok, int* storage, int spec)
 {
     if (!storage)
@@ -1036,6 +1092,7 @@ QualType Parser::ParseDeclSpec(int* storageSpec, int* funcSpec, int* alignSpec)
     QualType type(nullptr);
     int qualSpec = 0;
     int typeSpec = 0;
+    bool hasType = false;
 
     if (storageSpec)
         *storageSpec = 0;
@@ -1185,6 +1242,17 @@ QualType Parser::ParseDeclSpec(int* storageSpec, int* funcSpec, int* alignSpec)
             typeSpec |= T_COMPLEX;
             break;
 
+        case Token::TYPEOF:
+        case Token::TYPEOF_UNQUAL:
+            type = ParseTypeofSpecifier();
+            hasType = true;
+            break;
+
+        case Token::BITINT:
+            type = ParseBitIntSpecifier();
+            hasType = true;
+            break;
+
         case Token::STRUCT:
         case Token::UNION:
             if (typeSpec & ~0)
@@ -1201,7 +1269,15 @@ QualType Parser::ParseDeclSpec(int* storageSpec, int* funcSpec, int* alignSpec)
             break;
 
         case Token::ATOMIC:
-            Message(*tok, MsgType::error, MsgId::atomicnotsupported);
+            if (ts_.Test('('))
+            {
+                type = ParseAtomicTypeSpecifier();
+                hasType = true;
+            }
+            else
+            {
+                Message(*tok, MsgType::error, MsgId::atomicnotsupported);
+            }
             break;
 
         default:
@@ -1221,28 +1297,34 @@ QualType Parser::ParseDeclSpec(int* storageSpec, int* funcSpec, int* alignSpec)
                 goto end_of_loop;
             }
         }
+
+        if (storageSpec && ts_.Test('[') && ts_.Peek2()->tag_ == '[')
+            ParseAttributeSpecifierSequence();
     }
 
 end_of_loop:
     ts_.PutBack();
-    switch (typeSpec)
+    if (!hasType)
     {
-    case 0:
-        Message(*tok, MsgType::error, MsgId::expecttypespecifier);
-        break;
+        switch (typeSpec)
+        {
+        case 0:
+            Message(*tok, MsgType::error, MsgId::expecttypespecifier);
+            break;
 
-    case T_VOID:
-        type = VoidType::New();
-        break;
+        case T_VOID:
+            type = VoidType::New();
+            break;
 
-    case T_STRUCT_UNION:
-    case T_ENUM:
-    case T_TYPEDEF_NAME:
-        break;
+        case T_STRUCT_UNION:
+        case T_ENUM:
+        case T_TYPEDEF_NAME:
+            break;
 
-    default:
-        type = ArithmType::New(typeSpec);
-        break;
+        default:
+            type = ArithmType::New(typeSpec);
+            break;
+        }
     }
     // GNU extension: type attributes
     // if (storageSpec && (*storageSpec & S_TYPEDEF))
@@ -1274,16 +1356,27 @@ int Parser::ParseAlignas()
     return align;
 }
 
+QualType Parser::ParseEnumTypeSpecifier()
+{
+    return {};
+}
+
 Type* Parser::ParseEnumSpec()
 {
     // GNU extension: type attributes
     TryAttributeSpecList();
+
+    if (ts_.Test('[') && ts_.Peek2()->tag_ == '[')
+        ParseAttributeSpecifierSequence();
 
     std::string tagName;
     auto tok = ts_.Peek();
     if (ts_.Try(Token::IDENTIFIER))
     {
         tagName = tok->str_;
+        if (ts_.Test(':'))
+            ParseEnumTypeSpecifier();
+
         if (ts_.Try('{'))
         {
             // 定义enum类型
@@ -1314,6 +1407,9 @@ Type* Parser::ParseEnumSpec()
         }
     }
 
+    if (ts_.Test(':'))
+        ParseEnumTypeSpecifier();
+
     ts_.Expect('{');
     auto type = ArithmType::New(T_INT);
     return ParseEnumerator(type); // 处理反大括号: '}'
@@ -1328,6 +1424,8 @@ Type* Parser::ParseEnumerator(ArithmType* type)
         auto tok = ts_.Expect(Token::IDENTIFIER);
         // GNU extension: enumerator attributes
         TryAttributeSpecList();
+        if (ts_.Test('[') && ts_.Peek2()->tag_ == '[')
+            ParseAttributeSpecifierSequence();
 
         const auto& enumName = tok->str_;
         auto ident = curScope_->FindInCurScope(tok);
@@ -1361,6 +1459,9 @@ Type* Parser::ParseStructUnionSpec(bool isStruct)
 {
     // GNU extension: type attributes
     TryAttributeSpecList();
+
+    if (ts_.Test('[') && ts_.Peek2()->tag_ == '[')
+        ParseAttributeSpecifierSequence();
 
     std::string tagName;
     auto tok = ts_.Peek();
@@ -1457,6 +1558,9 @@ StructType* Parser::ParseStructUnionDecl(StructType* type)
             ParseStaticAssert();
             continue;
         }
+
+        if (ts_.Test('[') && ts_.Peek2()->tag_ == '[')
+            ParseAttributeSpecifierSequence();
 
         // 解析type specifier/qualifier, 不接受storage等
         int align;
@@ -1895,6 +1999,12 @@ QualType Parser::ParseArrayFuncDeclarator(const Token* ident, QualType base)
 
         auto len = ParseArrayLength();
         ts_.Expect(']');
+        if (ident == nullptr &&
+            ts_.Test('[') && ts_.Peek2()->tag_ == '[')
+        {
+            ParseAttributeSpecifierSequence();
+        }
+
         base = ParseArrayFuncDeclarator(ident, base);
         if (!base->Complete())
         {
@@ -1921,6 +2031,9 @@ QualType Parser::ParseArrayFuncDeclarator(const Token* ident, QualType base)
         ExitProto();
 
         ts_.Expect(')');
+        if (ts_.Test('[') && ts_.Peek2()->tag_ == '[')
+            ParseAttributeSpecifierSequence();
+
         base = ParseArrayFuncDeclarator(ident, base);
 
         return FuncType::New(base, 0, variadic, params);
@@ -1979,6 +2092,9 @@ bool Parser::ParseParamList(FuncType::ParamList& params)
 
 Object* Parser::ParseParamDecl()
 {
+    if (ts_.Test('[') && ts_.Peek2()->tag_ == '[')
+        ParseAttributeSpecifierSequence();
+
     int storageSpec, funcSpec;
     // C11 6.7.5 [2]: alignment specifier cannot be specified in params
     auto type = ParseDeclSpec(&storageSpec, &funcSpec, nullptr);
@@ -2495,7 +2611,14 @@ CompoundStmt* Parser::ParseCompoundStmt(FuncType* funcType)
             Message(*ts_.Peek(), MsgType::error, MsgId::prematureendofinput);
         }
 
-        if (IsType(ts_.Peek()))
+        if (ts_.Test('#'))
+        {
+            ParsePreprocessInstruction();
+            continue;
+        }
+
+        if (IsType(ts_.Peek()) ||
+            (ts_.Test('[') && ts_.Peek2()->tag_ == '['))
         {
             stmts.push_back(ParseDecl());
         }
@@ -2562,7 +2685,8 @@ CompoundStmt* Parser::ParseForStmt()
 
     std::list<Stmt*> stmts;
 
-    if (IsType(ts_.Peek()))
+    if (IsType(ts_.Peek()) ||
+        (ts_.Test('[') && ts_.Peek2()->tag_ == '['))
     {
         stmts.push_back(ParseDecl());
     }
@@ -2946,6 +3070,15 @@ Identifier* Parser::GetBuiltin(const Token* tok)
     }
     assert(false);
     return nullptr;
+}
+
+void Parser::ParseAttributeSpecifierSequence()
+{
+}
+
+bool Parser::ParseAttributeDeclaration()
+{
+    return false;
 }
 
 /*
