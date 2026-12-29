@@ -20,7 +20,7 @@ void Parser::ExitFunc()
         auto labelStmt = FindLabel(label->str_);
         if (labelStmt == nullptr)
         {
-            Error(label, "label '%s' used but not defined",
+            Message(*label, MsgType::error, MsgId::labelusednotdefined,
                 label->str_.c_str());
         }
 
@@ -110,7 +110,7 @@ FuncDef* Parser::ParseFuncDef(Identifier* ident)
 
     if (funcDef->FuncType()->Complete())
     {
-        Error(ident, "redefinition of '%s'", funcDef->Name().c_str());
+        Message(*ts_.Peek(), MsgType::error, MsgId::redefinition, funcDef->Name().c_str());
     }
 
     // TODO(wgtdkp): param checking
@@ -119,7 +119,7 @@ FuncDef* Parser::ParseFuncDef(Identifier* ident)
     for (auto param : funcType->Params())
     {
         if (param->Anonymous())
-            Error(param, "param name omitted");
+            Message(*ts_.Peek(), MsgType::error, MsgId::paramnameomitted);
     }
     funcDef->SetBody(ParseCompoundStmt(funcType));
     ExitFunc();
@@ -150,7 +150,7 @@ Expr* Parser::ParsePrimaryExpr()
 {
     if (ts_.Empty())
     {
-        Error(ts_.Peek(), "premature end of input");
+        Message(*ts_.Peek(), MsgType::error, MsgId::prematureendofinput);
     }
 
     auto tok = ts_.Next();
@@ -168,7 +168,7 @@ Expr* Parser::ParsePrimaryExpr()
             return ident;
         if (IsBuiltin(tok->str_))
             return GetBuiltin(tok);
-        Error(tok, "undefined symbol '%s'", tok->str_.c_str());
+        Message(*tok, MsgType::error, MsgId::undefinedsymbol, tok->str_.c_str());
     }
     else if (tok->IsConstant())
     {
@@ -183,7 +183,7 @@ Expr* Parser::ParsePrimaryExpr()
         return ParseGeneric();
     }
 
-    Error(tok, "'%s' unexpected", tok->str_.c_str());
+    Message(*tok, MsgType::error, MsgId::unexpectedtoken, tok->str_.c_str());
     return nullptr; // Make compiler happy
 }
 
@@ -221,7 +221,7 @@ Constant* Parser::ConcatLiterals(const Token* tok)
             enc = nextEnc;
         }
         if (nextEnc != Encoding::NONE && nextEnc != enc)
-            Error(nextTok, "cannot concat lietrals with different encodings");
+            Message(*nextTok, MsgType::error, MsgId::cannotconcatenate);
         *val += nextVal;
     }
 
@@ -281,7 +281,7 @@ Constant* Parser::ParseFloat(const Token* tok)
     }
     catch (const std::out_of_range& oor)
     {
-        Error(tok, "float out of range");
+        Message(*tok, MsgType::error, MsgId::floatoutofrange);
     }
 
     int tag = T_DOUBLE;
@@ -296,7 +296,7 @@ Constant* Parser::ParseFloat(const Token* tok)
         ++end;
     }
     if (str[end] != 0)
-        Error(tok, "invalid suffix");
+        Message(*tok, MsgType::error, MsgId::invalidsuffix);
 
     return Constant::New(tok, tag, val);
 }
@@ -338,7 +338,7 @@ Constant* Parser::ParseInteger(const Token* tok)
     }
     catch (const std::out_of_range& oor)
     {
-        Error(tok, "integer out of range");
+        Message(*tok, MsgType::error, MsgId::integeroutofrange);
     }
 
     int tag = 0;
@@ -347,13 +347,13 @@ Constant* Parser::ParseInteger(const Token* tok)
         if (str[end] == 'u' || str[end] == 'U')
         {
             if (tag & T_UNSIGNED)
-                Error(tok, "invalid suffix");
+                Message(*tok, MsgType::error, MsgId::invalidsuffix);
             tag |= T_UNSIGNED;
         }
         else
         {
             if ((tag & T_LONG) || (tag & T_LLONG))
-                Error(tok, "invalid suffix");
+                Message(*tok, MsgType::error, MsgId::invalidsuffix);
             if (str[end + 1] == 'l' || str[end + 1] == 'L')
             {
                 tag |= T_LLONG;
@@ -436,8 +436,7 @@ Expr* Parser::ParseGeneric()
             {
                 if (selectedExpr && !isDefault)
                 {
-                    Error(tok, "more than one generic association"
-                        " are compatible with control expression");
+                    Message(*tok, MsgType::error, MsgId::morethanonegeneric);
                 }
                 selectedExpr = expr;
                 isDefault = false;
@@ -451,7 +450,7 @@ Expr* Parser::ParseGeneric()
     }
 
     if (!selectedExpr)
-        Error(ts_.Peek(), "no compatible generic association");
+        Message(*ts_.Peek(), MsgType::error, MsgId::nocompatiblegeneric);
     return selectedExpr;
 }
 
@@ -472,7 +471,7 @@ Expr* Parser::ParsePostfixExpr()
 {
     if (ts_.Peek()->IsEOF())
     {
-        Error(ts_.Peek(), "premature end of input");
+        Message(*ts_.Peek(), MsgType::error, MsgId::prematureendofinput);
     }
 
     auto type = TryCompoundLiteral();
@@ -553,13 +552,13 @@ BinaryOp* Parser::ParseMemberRef(const Token* tok, int op, Expr* lhs)
     auto structUnionType = lhs->Type()->ToStruct();
     if (structUnionType == nullptr)
     {
-        Error(tok, "an struct/union expected");
+        Message(*tok, MsgType::error, MsgId::structunionexpected);
     }
 
     auto rhs = structUnionType->GetMember(memberName);
     if (rhs == nullptr)
     {
-        Error(tok, "'%s' is not a member of '%s'",
+        Message(*tok, MsgType::error, MsgId::notamember,
             memberName.c_str(), "[obj]");
     }
 
@@ -637,7 +636,7 @@ Constant* Parser::ParseSizeof()
     }
     else if (!type->Complete())
     {
-        Error(tok, "sizeof(incomplete type)");
+        Message(*tok, MsgType::error, MsgId::sizeofincompletetype);
     }
     long val = type->Width();
     return Constant::New(tok, T_UNSIGNED | T_LONG, val);
@@ -952,7 +951,7 @@ void Parser::ParseStaticAssert()
     ts_.Expect(';');
     if (!Evaluator<long>().Eval(condExpr))
     {
-        Error(ts_.Peek(), "static assertion failed: %s\n",
+        Message(*ts_.Peek(), MsgType::error, MsgId::staticassertfailed,
             msg->SVal()->c_str());
     }
 }
@@ -1022,9 +1021,9 @@ QualType Parser::ParseSpecQual()
 static void EnsureAndSetStorageSpec(const Token* tok, int* storage, int spec)
 {
     if (!storage)
-        Error(tok, "unexpected storage specifier");
+        Message(*tok, MsgType::error, MsgId::unexpectedstoragespecifier);
     if (*storage != 0)
-        Error(tok, "duplicated storage specifier");
+        Message(*tok, MsgType::error, MsgId::duplicatedstoragespecifier);
     *storage |= spec;
 }
 
@@ -1033,9 +1032,6 @@ static void EnsureAndSetStorageSpec(const Token* tok, int* storage, int spec)
  */
 QualType Parser::ParseDeclSpec(int* storageSpec, int* funcSpec, int* alignSpec)
 {
-#define ERR_FUNC_SPEC ("unexpected function specifier")
-#define ERR_STOR_SPEC ("unexpected storage specifier")
-#define ERR_DECL_SPEC ("two or more data types in declaration specifiers")
 
     QualType type(nullptr);
     int qualSpec = 0;
@@ -1057,13 +1053,13 @@ QualType Parser::ParseDeclSpec(int* storageSpec, int* funcSpec, int* alignSpec)
             // Function specifier
         case Token::INLINE:
             if (!funcSpec)
-                Error(tok, ERR_FUNC_SPEC);
+                Message(*tok, MsgType::error, MsgId::unexpectedfunctionspecifier);
             *funcSpec |= F_INLINE;
             break;
 
         case Token::NORETURN:
             if (!funcSpec)
-                Error(tok, ERR_FUNC_SPEC);
+                Message(*tok, MsgType::error, MsgId::unexpectedfunctionspecifier);
             *funcSpec |= F_NORETURN;
             break;
 
@@ -1071,7 +1067,7 @@ QualType Parser::ParseDeclSpec(int* storageSpec, int* funcSpec, int* alignSpec)
         case Token::ALIGNAS:
         {
             if (!alignSpec)
-                Error(tok, "unexpected alignment specifier");
+                Message(*tok, MsgType::error, MsgId::unexpectedalignmentspecifier);
             auto align = ParseAlignas();
             if (align)
                 *alignSpec = align;
@@ -1089,17 +1085,17 @@ QualType Parser::ParseDeclSpec(int* storageSpec, int* funcSpec, int* alignSpec)
 
         case Token::STATIC:
             if (!storageSpec)
-                Error(tok, ERR_FUNC_SPEC);
+                Message(*tok, MsgType::error, MsgId::unexpectedfunctionspecifier);
             if (*storageSpec & ~S_THREAD)
-                Error(tok, "duplicated storage specifier");
+                Message(*tok, MsgType::error, MsgId::duplicatedstoragespecifier);
             *storageSpec |= S_STATIC;
             break;
 
         case Token::THREAD:
             if (!storageSpec)
-                Error(tok, ERR_FUNC_SPEC);
+                Message(*tok, MsgType::error, MsgId::unexpectedfunctionspecifier);
             if (*storageSpec & ~COMP_THREAD)
-                Error(tok, "duplicated storage specifier");
+                Message(*tok, MsgType::error, MsgId::duplicatedstoragespecifier);
             *storageSpec |= S_THREAD;
             break;
 
@@ -1125,87 +1121,87 @@ QualType Parser::ParseDeclSpec(int* storageSpec, int* funcSpec, int* alignSpec)
             // Type specifier
         case Token::SIGNED:
             if (typeSpec & ~COMP_SIGNED)
-                Error(tok, ERR_DECL_SPEC);
+                Message(*tok, MsgType::error, MsgId::twoormoredatatypes);
             typeSpec |= T_SIGNED;
             break;
 
         case Token::UNSIGNED:
             if (typeSpec & ~COMP_UNSIGNED)
-                Error(tok, ERR_DECL_SPEC);
+                Message(*tok, MsgType::error, MsgId::twoormoredatatypes);
             typeSpec |= T_UNSIGNED;
             break;
 
         case Token::VOID:
             if (typeSpec & ~0)
-                Error(tok, ERR_DECL_SPEC);
+                Message(*tok, MsgType::error, MsgId::twoormoredatatypes);
             typeSpec |= T_VOID;
             break;
 
         case Token::CHAR:
             if (typeSpec & ~COMP_CHAR)
-                Error(tok, ERR_DECL_SPEC);
+                Message(*tok, MsgType::error, MsgId::twoormoredatatypes);
             typeSpec |= T_CHAR;
             break;
 
         case Token::SHORT:
             if (typeSpec & ~COMP_SHORT)
-                Error(tok, ERR_DECL_SPEC);
+                Message(*tok, MsgType::error, MsgId::twoormoredatatypes);
             typeSpec |= T_SHORT;
             break;
 
         case Token::INT:
             if (typeSpec & ~COMP_INT)
-                Error(tok, ERR_DECL_SPEC);
+                Message(*tok, MsgType::error, MsgId::twoormoredatatypes);
             typeSpec |= T_INT;
             break;
 
         case Token::LONG:
             if (typeSpec & ~COMP_LONG)
-                Error(tok, ERR_DECL_SPEC);
+                Message(*tok, MsgType::error, MsgId::twoormoredatatypes);
             TypeLL(typeSpec);
             break;
 
         case Token::FLOAT:
             if (typeSpec & ~T_COMPLEX)
-                Error(tok, ERR_DECL_SPEC);
+                Message(*tok, MsgType::error, MsgId::twoormoredatatypes);
             typeSpec |= T_FLOAT;
             break;
 
         case Token::DOUBLE:
             if (typeSpec & ~COMP_DOUBLE)
-                Error(tok, ERR_DECL_SPEC);
+                Message(*tok, MsgType::error, MsgId::twoormoredatatypes);
             typeSpec |= T_DOUBLE;
             break;
 
         case Token::BOOL:
             if (typeSpec != 0)
-                Error(tok, ERR_DECL_SPEC);
+                Message(*tok, MsgType::error, MsgId::twoormoredatatypes);
             typeSpec |= T_BOOL;
             break;
 
         case Token::COMPLEX:
             if (typeSpec & ~COMP_COMPLEX)
-                Error(tok, ERR_DECL_SPEC);
+                Message(*tok, MsgType::error, MsgId::twoormoredatatypes);
             typeSpec |= T_COMPLEX;
             break;
 
         case Token::STRUCT:
         case Token::UNION:
             if (typeSpec & ~0)
-                Error(tok, ERR_DECL_SPEC);
+                Message(*tok, MsgType::error, MsgId::twoormoredatatypes);
             type = ParseStructUnionSpec(Token::STRUCT == tok->tag_);
             typeSpec |= T_STRUCT_UNION;
             break;
 
         case Token::ENUM:
             if (typeSpec != 0)
-                Error(tok, ERR_DECL_SPEC);
+                Message(*tok, MsgType::error, MsgId::twoormoredatatypes);
             type = ParseEnumSpec();
             typeSpec |= T_ENUM;
             break;
 
         case Token::ATOMIC:
-            Error(tok, "atomic not supported");
+            Message(*tok, MsgType::error, MsgId::atomicnotsupported);
             break;
 
         default:
@@ -1232,7 +1228,7 @@ end_of_loop:
     switch (typeSpec)
     {
     case 0:
-        Error(tok, "expect type specifier");
+        Message(*tok, MsgType::error, MsgId::expecttypespecifier);
         break;
 
     case T_VOID:
@@ -1254,9 +1250,6 @@ end_of_loop:
 
     return QualType(type.GetPtr(), qualSpec | type.Qual());
 
-#undef ERR_FUNC_SPEC
-#undef ERR_STOR_SPEC
-#undef ERR_DECL_SPEC
 }
 
 int Parser::ParseAlignas()
@@ -1277,7 +1270,7 @@ int Parser::ParseAlignas()
         ts_.Expect(')');
     }
     if (align < 0 || ((align - 1) & align))
-        Error(tok, "requested alignment is not a positive power of 2");
+        Message(*tok, MsgType::error, MsgId::alignmentnotpowerof2);
     return align;
 }
 
@@ -1304,7 +1297,7 @@ Type* Parser::ParseEnumSpec()
             }
 
             if (!tagIdent->Type()->IsInteger()) // struct/union tag
-                Error(tok, "redefinition of enumeration tag '%s'", tagName.c_str());
+                Message(*tok, MsgType::error, MsgId::redefinitionenumtag, tagName.c_str());
             return ParseEnumerator(tagIdent->Type()->ToArithm());
         }
         else
@@ -1340,7 +1333,7 @@ Type* Parser::ParseEnumerator(ArithmType* type)
         auto ident = curScope_->FindInCurScope(tok);
         if (ident)
         {
-            Error(tok, "redefinition of enumerator '%s'", enumName.c_str());
+            Message(*tok, MsgType::error, MsgId::redefinitionenumerator, enumName.c_str());
         }
         if (ts_.Try('='))
         {
@@ -1401,7 +1394,7 @@ Type* Parser::ParseStructUnionSpec(bool isStruct)
             else
             {
                 // 在当前作用域找到了完整的定义，并且现在正在定义同名的类型，所以报错；
-                Error(tok, "redefinition of struct tag '%s'", tagName.c_str());
+                Message(*tok, MsgType::error, MsgId::redefinitionstructtag, tagName.c_str());
             }
         }
         else
@@ -1456,7 +1449,7 @@ StructType* Parser::ParseStructUnionDecl(StructType* type)
     {
         if (ts_.Empty())
         {
-            Error(ts_.Peek(), "premature end of input");
+            Message(*ts_.Peek(), MsgType::error, MsgId::prematureendofinput);
         }
 
         if (ts_.Try(Token::STATIC_ASSERT))
@@ -1491,14 +1484,14 @@ StructType* Parser::ParseStructUnionDecl(StructType* type)
                 }
                 else
                 {
-                    Error(ts_.Peek(), "declaration does not declare anything");
+                    Message(*ts_.Peek(), MsgType::error, MsgId::declarationdoesnotdeclareanything);
                 }
             }
 
             const auto& name = tok->str_;
             if (type->GetMember(name))
             {
-                Error(tok, "duplicate member '%s'", name.c_str());
+                Message(*tok, MsgType::error, MsgId::duplicatemember, name.c_str());
             }
             else if (!memberType->Complete())
             {
@@ -1515,12 +1508,12 @@ StructType* Parser::ParseStructUnionDecl(StructType* type)
                 }
                 else
                 {
-                    Error(tok, "field '%s' has incomplete type", name.c_str());
+                    Message(*tok, MsgType::error, MsgId::fieldincompletetype, name.c_str());
                 }
             }
             else if (memberType->ToFunc())
             {
-                Error(tok, "field '%s' declared as a function", name.c_str());
+                Message(*tok, MsgType::error, MsgId::fielddeclaredfunction, name.c_str());
             }
 
             ADD_MEMBER();
@@ -1539,7 +1532,8 @@ finalize:
     for (auto tag : tags)
     {
         if (scopeBackup->FindTag(tag->Tok()))
-            Error(tag, "redefinition of tag '%s'\n", tag->Name().c_str());
+            Message(*tag->Tok(), MsgType::error, MsgId::redefinitiontag,
+                tag->Name().c_str());
         scopeBackup->InsertTag(tag);
     }
     curScope_ = scopeBackup;
@@ -1553,22 +1547,22 @@ void Parser::ParseBitField(StructType* structType,
 {
     if (!type->IsInteger())
     {
-        Error(tok ? tok : ts_.Peek(), "expect integer type for bitfield");
+        Message(tok ? *tok : *ts_.Peek(), MsgType::error, MsgId::expectbitfieldtype);
     }
 
     auto expr = ParseAssignExpr();
     auto width = Evaluator<long>().Eval(expr);
     if (width < 0)
     {
-        Error(expr, "expect non negative value");
+        Message(*ts_.Peek(), MsgType::error, MsgId::expectnonnegative);
     }
     else if (width == 0 && tok)
     {
-        Error(tok, "no declarator expected for a bitfield with width 0");
+        Message(*tok, MsgType::error, MsgId::nodeclaratorforbitfield);
     }
     else if (width > type->Width() * 8)
     {
-        Error(expr, "width exceeds its type");
+        Message(*ts_.Peek(), MsgType::error, MsgId::widthexceedstype);
     }
 
     auto offset = structType->Offset() - type->Width();
@@ -1648,7 +1642,7 @@ int Parser::ParseQual()
             qualSpec |= Qualifier::VOLATILE;
             break;
         case Token::ATOMIC:
-            Error(tok, "do not support 'atomic'");
+            Message(*tok, MsgType::error, MsgId::unsupportedatomic);
             break;
         default:
             ts_.PutBack();
@@ -1738,14 +1732,14 @@ Identifier* Parser::ProcessDeclarator(const Token* tok,
     {
         // C11 6.7.5 [2]: alignment specifier
         if (align > 0)
-            Error(tok, "alignment specified for typedef");
+            Message(*tok, MsgType::error, MsgId::alignmentfortypedef);
 
         ident = curScope_->FindInCurScope(tok);
         if (ident)
         { // There is prio declaration in the same scope
             // The same declaration, simply return the prio declaration
             if (!type->Compatible(*ident->Type()))
-                Error(tok, "conflicting types for '%s'", name.c_str());
+                Message(*tok, MsgType::error, MsgId::conflictingtypes, name.c_str());
 
             // TODO(wgtdkp): add previous declaration information
             return ident;
@@ -1757,13 +1751,13 @@ Identifier* Parser::ProcessDeclarator(const Token* tok,
 
     if (type->ToVoid())
     {
-        Error(tok, "variable or field '%s' declared void",
+        Message(*tok, MsgType::error, MsgId::voidvariablefield,
             name.c_str());
     }
 
     if (type->ToFunc() && curScope_->Type() != S_FILE && (storageSpec & S_STATIC))
     {
-        Error(tok, "invalid storage class for function '%s'", name.c_str());
+        Message(*tok, MsgType::error, MsgId::invalidstorageclass, name.c_str());
     }
 
     Linkage linkage;
@@ -1794,28 +1788,28 @@ Identifier* Parser::ProcessDeclarator(const Token* tok,
     { // There is prio declaration in the same scope
         if (!type->Compatible(*ident->Type()))
         {
-            Error(tok, "conflicting types for '%s'", name.c_str());
+            Message(*tok, MsgType::error, MsgId::conflictingtypes, name.c_str());
         }
 
         // The same scope prio declaration has no linkage,
         // there is a redeclaration error
         if (linkage == L_NONE)
         {
-            Error(tok, "redeclaration of '%s' with no linkage",
+            Message(*tok, MsgType::error, MsgId::redeclarationnolinkage,
                 name.c_str());
         }
         else if (linkage == L_EXTERNAL)
         {
             if (ident->Linkage() == L_NONE)
             {
-                Error(tok, "conflicting linkage for '%s'", name.c_str());
+                Message(*tok, MsgType::error, MsgId::conflictinglinkage, name.c_str());
             }
         }
         else
         {
             if (ident->Linkage() != L_INTERNAL)
             {
-                Error(tok, "conflicting linkage for '%s'", name.c_str());
+                Message(*tok, MsgType::error, MsgId::conflictinglinkage, name.c_str());
             }
         }
         // The same declaration, simply return the prio declaration
@@ -1835,7 +1829,7 @@ Identifier* Parser::ProcessDeclarator(const Token* tok,
         {
             if (!type->Compatible(*ident->Type()))
             {
-                Error(tok, "conflicting types for '%s'", name.c_str());
+                Message(*tok, MsgType::error, MsgId::conflictingtypes, name.c_str());
             }
             if (ident->Linkage() != L_NONE)
             {
@@ -1850,7 +1844,7 @@ Identifier* Parser::ProcessDeclarator(const Token* tok,
             {
                 if (!type->Compatible(*ident->Type()))
                 {
-                    Error(tok, "conflicting types for '%s'", name.c_str());
+                    Message(*tok, MsgType::error, MsgId::conflictingtypes, name.c_str());
                 }
                 // TODO(wgtdkp): ???????
                 // Don't return
@@ -1870,7 +1864,7 @@ Identifier* Parser::ProcessDeclarator(const Token* tok,
     {
         // C11 6.7.5 [2]: alignment specifier
         if (align > 0)
-            Error(tok, "alignment specified for function");
+            Message(*tok, MsgType::error, MsgId::alignmentforfunction);
         ret = Identifier::New(tok, type, linkage);
     }
     else
@@ -1896,7 +1890,7 @@ QualType Parser::ParseArrayFuncDeclarator(const Token* ident, QualType base)
 
         if (nullptr != base->ToFunc())
         {
-            Error(ts_.Peek(), "the element of array cannot be a function");
+            Message(*ts_.Peek(), MsgType::error, MsgId::arrayelementfunction);
         }
 
         auto len = ParseArrayLength();
@@ -1905,7 +1899,7 @@ QualType Parser::ParseArrayFuncDeclarator(const Token* ident, QualType base)
         if (!base->Complete())
         {
             // FIXME(wgtdkp): ident could be nullptr
-            Error(ident, "'%s' has incomplete element type",
+            Message(*ident, MsgType::error, MsgId::incompleteelementtype,
                 ident->str_.c_str());
         }
         return ArrayType::New(len, base);
@@ -1914,13 +1908,11 @@ QualType Parser::ParseArrayFuncDeclarator(const Token* ident, QualType base)
     { // Function declaration
         if (base->ToFunc())
         {
-            Error(ts_.Peek(),
-                "the return value of function cannot be function");
+            Message(*ts_.Peek(), MsgType::error, MsgId::returnvaluefunction);
         }
         else if (nullptr != base->ToArray())
         {
-            Error(ts_.Peek(),
-                "the return value of function cannot be array");
+            Message(*ts_.Peek(), MsgType::error, MsgId::returnvaluearray);
         }
 
         FuncType::ParamList params;
@@ -1956,7 +1948,7 @@ int Parser::ParseArrayLength()
     auto ret = Evaluator<long>().Eval(expr);
     if (ret < 0)
     {
-        Error(expr, "size of array is negative");
+        Message(*ts_.Peek(), MsgType::error, MsgId::negativearraysize);
     }
     return ret;
 }
@@ -1979,7 +1971,7 @@ bool Parser::ParseParamList(FuncType::ParamList& params)
             return true;
         param = ParseParamDecl();
         if (param->Type()->ToVoid())
-            Error(param, "'void' must be the only parameter");
+            Message(*ts_.Peek(), MsgType::error, MsgId::voidonlyparameter);
         params.push_back(param);
     }
     return false;
@@ -2001,7 +1993,7 @@ Object* Parser::ParseParamDecl()
     // Align set to non positive, stands for not specified
     auto ident = ProcessDeclarator(tok, type, storageSpec, funcSpec, -1);
     if (!ident->ToObject())
-        Error(ident, "expect object in param list");
+        Message(*ts_.Peek(), MsgType::error, MsgId::expectobjectinparams);
 
     return ident->ToObject();
 }
@@ -2013,7 +2005,7 @@ QualType Parser::ParseAbstractDeclarator(QualType type)
     type = tokenTypePair.second;
     if (tok)
     { // Not a abstract declarator!
-        Error(tok, "unexpected identifier '%s'", tok->str_.c_str());
+        Message(*tok, MsgType::error, MsgId::unexpectedidentifier, tok->str_.c_str());
     }
     return type;
 }
@@ -2028,7 +2020,7 @@ Identifier* Parser::ParseDirectDeclarator(QualType type,
     type = tokenTypePair.second;
     if (tok == nullptr)
     {
-        Error(errTok_, "expect identifier or '('");
+        Message(*errTok_, MsgType::error, MsgId::expectidentifier);
     }
 
     return ProcessDeclarator(tok, type, storageSpec, funcSpec, align);
@@ -2052,7 +2044,7 @@ Declaration* Parser::ParseInitDeclarator(Identifier* ident)
     {
         if (obj->Linkage() == L_NONE)
         {
-            Error(obj, "storage size of '%s' isn’t known", name.c_str());
+            Message(*ts_.Peek(), MsgType::error, MsgId::storagesizeunknown, name.c_str());
         }
         // FIXME(wgtdkp):
         // Discards the incomplete object declarations
@@ -2075,18 +2067,18 @@ Declaration* Parser::ParseInitDeclaratorSub(Object* obj)
     const auto& name = obj->Name();
     if ((curScope_->Type() != S_FILE) && obj->Linkage() != L_NONE)
     {
-        Error(obj, "'%s' has both 'extern' and initializer", name.c_str());
+        Message(*ts_.Peek(), MsgType::error, MsgId::externwithinitializer, name.c_str());
     }
 
     if (!obj->Type()->Complete() && !obj->Type()->ToArray())
     {
-        Error(obj, "variable '%s' has initializer but incomplete type",
+        Message(*ts_.Peek(), MsgType::error, MsgId::initializerincompletetype,
             name.c_str());
     }
 
     if (obj->HasInit())
     {
-        Error(obj, "redefinition of variable '%s'", name.c_str());
+        Message(*ts_.Peek(), MsgType::error, MsgId::redefinitionvariable, name.c_str());
     }
 
     // There could be more than one declaration for
@@ -2135,7 +2127,7 @@ void Parser::ParseInitializer(Declaration* decl,
     // It means that the compound literal will never be created
     // auto literalType = TryCompoundLiteral();
     // if (literalType && !literalType->Compatible(*type))
-    //    Error("incompatible type of initializer");
+    //    Message("incompatible type of initializer");
     if (arrType)
     {
         if (forceBrace && !ts_.Test('{') && !ts_.Test(Token::LITERAL))
@@ -2289,7 +2281,7 @@ void Parser::ParseArrayInitializer(Declaration* decl,
 
             if (idx < 0 || (type->Complete() && idx >= type->Len()))
             {
-                Error(ts_.Peek(), "excess elements in array initializer");
+                Message(*ts_.Peek(), MsgType::error, MsgId::excessarrayelements);
             }
         }
 
@@ -2320,7 +2312,7 @@ void Parser::ParseArrayInitializer(Declaration* decl,
         ts_.Try(',');
         if (!ts_.Try('}'))
         {
-            Error(ts_.Peek(), "excess elements in array initializer");
+            Message(*ts_.Peek(), MsgType::error, MsgId::excessarrayelements);
         }
     }
 }
@@ -2379,7 +2371,7 @@ void Parser::ParseStructInitializer(Declaration* decl,
             const auto& name = tok->str_;
             if (!type->GetMember(name))
             {
-                Error(tok, "member '%s' not found", name.c_str());
+                Message(*tok, MsgType::error, MsgId::membernotfound, name.c_str());
             }
             member = ParseStructDesignator(type, name);
         }
@@ -2428,7 +2420,7 @@ void Parser::ParseStructInitializer(Declaration* decl,
         ts_.Try(',');
         if (!ts_.Try('}'))
         {
-            Error(ts_.Peek(), "excess members in struct initializer");
+            Message(*ts_.Peek(), MsgType::error, MsgId::excessstructmembers);
         }
     }
 }
@@ -2441,7 +2433,7 @@ Stmt* Parser::ParseStmt()
 {
     auto tok = ts_.Next();
     if (tok->IsEOF())
-        Error(tok, "premature end of input");
+        Message(*tok, MsgType::error, MsgId::prematureendofinput);
 
     switch (tok->tag_)
     {
@@ -2500,7 +2492,7 @@ CompoundStmt* Parser::ParseCompoundStmt(FuncType* funcType)
     {
         if (ts_.Peek()->IsEOF())
         {
-            Error(ts_.Peek(), "premature end of input");
+            Message(*ts_.Peek(), MsgType::error, MsgId::prematureendofinput);
         }
 
         if (IsType(ts_.Peek()))
@@ -2526,7 +2518,7 @@ IfStmt* Parser::ParseIfStmt()
     auto cond = ParseExpr();
     if (!cond->Type()->IsScalar())
     {
-        Error(tok, "expect scalar");
+        Message(*tok, MsgType::error, MsgId::expectscalar);
     }
     ts_.Expect(')');
 
@@ -2647,7 +2639,7 @@ CompoundStmt* Parser::ParseWhileStmt()
 
     if (!condExpr->Type()->IsScalar())
     {
-        Error(tok, "scalar expression expected");
+        Message(*tok, MsgType::error, MsgId::scalarexpressionexpected);
     }
 
     auto condLabel = LabelStmt::New();
@@ -2744,7 +2736,7 @@ CompoundStmt* Parser::ParseSwitchStmt()
 
     if (!expr->Type()->IsInteger())
     {
-        Error(tok, "switch quantity not an integer");
+        Message(*tok, MsgType::error, MsgId::switchnotinteger);
     }
 
     auto testLabel = LabelStmt::New();
@@ -2799,7 +2791,7 @@ CompoundStmt* Parser::ParseCaseStmt()
     for (auto val = begin; val <= end; ++val)
     {
         if (val > INT_MAX)
-            Error(tok, "case range exceed range of int");
+            Message(*tok, MsgType::error, MsgId::caserangeexceedint);
         auto cons = Constant::New(tok, T_INT, val);
         caseLabels_->push_back(std::make_pair(cons, labelStmt));
     }
@@ -2817,7 +2809,7 @@ CompoundStmt* Parser::ParseDefaultStmt()
     ts_.Expect(':');
     if (defaultLabel_)
     { // There is a 'default' stmt
-        Error(tok, "multiple default labels in one switch");
+        Message(*tok, MsgType::error, MsgId::multipledefaults);
     }
     auto labelStmt = LabelStmt::New();
     defaultLabel_ = labelStmt;
@@ -2835,7 +2827,7 @@ JumpStmt* Parser::ParseContinueStmt()
     ts_.Expect(';');
     if (continueDest_ == nullptr)
     {
-        Error(tok, "'continue' is allowed only in loop");
+        Message(*tok, MsgType::error, MsgId::continueonlyloop);
     }
 
     return JumpStmt::New(continueDest_);
@@ -2847,7 +2839,7 @@ JumpStmt* Parser::ParseBreakStmt()
     ts_.Expect(';');
     if (breakDest_ == nullptr)
     {
-        Error(tok, "'break' is allowed only in switch/loop");
+        Message(*tok, MsgType::error, MsgId::breakonlyswitchorloop);
     }
 
     return JumpStmt::New(breakDest_);
@@ -2897,7 +2889,7 @@ CompoundStmt* Parser::ParseLabelStmt(const Token* label)
     auto stmt = ParseStmt();
     if (nullptr != FindLabel(labelStr))
     {
-        Error(label, "redefinition of label '%s'", labelStr.c_str());
+        Message(*label, MsgType::error, MsgId::redefinitionlabel, labelStr.c_str());
     }
 
     auto labelStmt = LabelStmt::New();

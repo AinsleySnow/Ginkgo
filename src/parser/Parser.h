@@ -15,8 +15,9 @@
 #include "ast/Expression.h"
 #include "ast/Statement.h"
 #include "ast/Tag.h"
-#include "messages/Error.h"
-#include "parser/Lexer.h"
+#include "messages/Msg.h"
+#include "parser/Encoding.h"
+#include "parser/TokenSeq.h"
 
 using TokenTypePair = std::pair<const Token*, QualType>;
 
@@ -30,7 +31,7 @@ class Parser
     friend class Generator;
 
 public:
-    explicit Parser(const TokenSequence& ts)
+    explicit Parser(const TokenSeq& ts)
         : unit_(TranslationUnit::New()),
         ts_(ts),
         externalSymbols_(new Scope(nullptr, S_BLOCK)),
@@ -195,7 +196,7 @@ public:
     {
         if (!expr->Type()->IsInteger())
         {
-            Error(expr, "expect integer expression");
+            Message(expr, "expect integer expression");
         }
     }
 
@@ -220,7 +221,7 @@ public:
     }
     TranslationUnit* Unit() { return unit_; }
     FuncDef* CurFunc() { return curFunc_; }
-    const TokenSequence& ts() const { return ts_; }
+    const TokenSeq& ts() const { return ts_; }
 
 private:
     static bool IsBuiltin(FuncType* type);
@@ -234,7 +235,7 @@ private:
     // The root of the AST
     TranslationUnit* unit_;
 
-    TokenSequence ts_;
+    TokenSeq ts_;
 
     // It is not the real scope,
     // It contains all external symbols(resolved and not resolved)
