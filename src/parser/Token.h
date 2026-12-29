@@ -19,8 +19,8 @@ using TokenList = std::vector<const Token*>;
 
 struct SrcLoc
 {
-    const std::string* filename_;
-    std::streampos linebegin_;
+    const std::string* filename_{ nullptr };
+    std::streampos linebegin_{};
     unsigned line_ = 1;
     unsigned column_ = 1;
 };
@@ -136,6 +136,7 @@ public:
         THREAD, // _Thread_local or thread_local
         AUTO,
         REGISTER,
+        CONSTEXPR,
         // STORAGE CLASS SPECIFIER END
         BREAK,
         CASE,
@@ -163,6 +164,10 @@ public:
         C_CONSTANT,
         F_CONSTANT,
         LITERAL,
+        FUNC_NAME,
+        TYPEDEF_NAME,
+        ENUMERATION_CONSTANT,
+        GKVAARG,
 
         // For the parser, a identifier is a typedef name or user defined type
         POSTFIX_INC,
@@ -194,10 +199,32 @@ public:
         IGNORE,
         INVALID,
         END,
+
+        // Names used by the yacc grammar. They are aliases of the
+        // corresponding tokens above.
+        PTR_OP = PTR,
+        INC_OP = INC,
+        DEC_OP = DEC,
+        LEFT_OP = LEFT,
+        RIGHT_OP = RIGHT,
+        LE_OP = LE,
+        GE_OP = GE,
+        EQ_OP = EQ,
+        NE_OP = NE,
+        AND_OP = LOGICAL_AND,
+        OR_OP = LOGICAL_OR,
+        THREAD_LOCAL = THREAD,
+        DECIMAL32 = DEC32,
+        DECIMAL64 = DEC64,
+        DECIMAL128 = DEC128,
+        STRING_LITERAL = LITERAL,
         NOTOK = -1,
     };
 
-    Token() {}
+    Token() = default;
+    explicit Token(int tag) : tag_(tag) {}
+    Token(int tag, const SrcLoc& loc, const std::string& str, bool ws = false) :
+        tag_(tag), ws_(ws), loc_(loc), str_(str) {}
     Token(const Token& other) { *this = other; }
 
     static Token* GetToken(Pool<Token>*, int);
@@ -231,9 +258,84 @@ public:
     bool IsLiteral() const { return tag_ == LITERAL; }
     bool IsConstant() const { return CONSTANT <= tag_ && tag_ <= F_CONSTANT; }
     bool IsIdentifier() const { return IDENTIFIER == tag_; }
+    bool IsIdentifierName() const
+    {
+        return tag_ == IDENTIFIER || tag_ == TYPEDEF_NAME ||
+            tag_ == ENUMERATION_CONSTANT;
+    }
     bool IsEOF() const { return tag_ == Token::END; }
-    bool IsTypeSpecQual() const { return CONST <= tag_ && tag_ <= ENUM; }
-    bool IsDecl() const { return CONST <= tag_ && tag_ <= REGISTER; }
+    bool IsTypeQualifier() const
+    {
+        switch (tag_)
+        {
+        case CONST:
+        case RESTRICT:
+        case VOLATILE:
+        case ATOMIC:
+            return true;
+        default:
+            return false;
+        }
+    }
+    bool IsTypeSpecifier() const
+    {
+        switch (tag_)
+        {
+        case VOID:
+        case CHAR:
+        case SHORT:
+        case INT:
+        case LONG:
+        case FLOAT:
+        case DOUBLE:
+        case SIGNED:
+        case UNSIGNED:
+        case BOOL:
+        case COMPLEX:
+        case IMAGINARY:
+        case DEC32:
+        case DEC64:
+        case DEC128:
+        case STRUCT:
+        case UNION:
+        case ENUM:
+        case TYPEOF:
+        case TYPEOF_UNQUAL:
+        case BITINT:
+            return true;
+        default:
+            return false;
+        }
+    }
+    bool IsTypeSpecQual() const
+    {
+        return IsTypeQualifier() || IsTypeSpecifier() || tag_ == ALIGNAS;
+    }
+    bool IsStorageClassSpecifier() const
+    {
+        switch (tag_)
+        {
+        case TYPEDEF:
+        case EXTERN:
+        case STATIC:
+        case THREAD:
+        case AUTO:
+        case REGISTER:
+        case CONSTEXPR:
+            return true;
+        default:
+            return false;
+        }
+    }
+    bool IsFunctionSpecifier() const
+    {
+        return tag_ == INLINE || tag_ == NORETURN;
+    }
+    bool IsDecl() const
+    {
+        return IsTypeSpecQual() || IsStorageClassSpecifier() ||
+            IsFunctionSpecifier() || tag_ == STATIC_ASSERT;
+    }
     static const char* Lexeme(int tag)
     {
         auto iter = taglexmap_.find(tag);
@@ -243,7 +345,7 @@ public:
         return iter->second;
     }
 
-    int tag_;
+    int tag_{ INVALID };
 
     // 'ws_' standards for weither there is preceding white space
     // This is to simplify the '#' operator(stringize) in macro expansion

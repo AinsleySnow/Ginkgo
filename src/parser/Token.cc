@@ -9,6 +9,7 @@ const std::unordered_map<std::string, int> Token::keywordtymap_{
     { "char", Token::CHAR },
     { "const", Token::CONST },
     { "continue", Token::CONTINUE },
+    { "constexpr", Token::CONSTEXPR },
     { "default", Token::DEFAULT },
     { "do", Token::DO },
     { "double", Token::DOUBLE },
@@ -82,7 +83,7 @@ const std::unordered_map<int, const char*> Token::taglexmap_{
     { '=', "=" },
     { '.', "." },
     { '%', "%" },
-    { '{ ', "{ " },
+    { '{', "{" },
     { '}', "}" },
     { '^', "^" },
     { '~', "~" },
@@ -168,11 +169,20 @@ const std::unordered_map<int, const char*> Token::taglexmap_{
     { Token::NORETURN, "_Noreturn" },
     { Token::STATIC_ASSERT, "static_assert" },
     { Token::THREAD, "thread_local" },
+    { Token::CONSTEXPR, "constexpr" },
 
     { Token::END, "(eof)" },
     { Token::IDENTIFIER, "(identifier)" },
     { Token::CONSTANT, "(constant)" },
+    { Token::I_CONSTANT, "(integer constant)" },
+    { Token::C_CONSTANT, "(character constant)" },
+    { Token::F_CONSTANT, "(floating constant)" },
     { Token::LITERAL, "(string literal)" },
+    { Token::FUNC_NAME, "__func__" },
+    { Token::TYPEDEF_NAME, "(typedef name)" },
+    { Token::ENUMERATION_CONSTANT, "(enumeration constant)" },
+    { Token::GKVAARG, "__Ginkgo_va_arg" },
+    { Token::INVALID, "(invalid token)" },
 };
 
 
