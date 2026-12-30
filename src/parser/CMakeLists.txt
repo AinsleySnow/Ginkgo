@@ -1,9 +1,6 @@
 add_library(
     ginkgo_parser
     OBJECT
-    lexer.cc
-    yacc.cc
-    Encoding.cc
     Lexer.cc
     Parser.cc
     Token.cc
@@ -12,7 +9,10 @@ add_library(
 
 target_precompile_headers(
     ginkgo_parser
-    PRIVATE yacc.hh
+    PRIVATE Parser.h
+    PRIVATE Token.h
+    PRIVATE TokenSeq.h
+    PRIVATE Lexer.h
 )
 
 
