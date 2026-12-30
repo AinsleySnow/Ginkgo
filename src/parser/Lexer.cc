@@ -163,7 +163,7 @@ void Lexer::SkipComment()
         int c = Next();
         if (c == -1)
         {
-            Message(loc_, MsgType::error, MsgId::unterminatedblockcomment);
+            Message(loc_, MsgType::error, MsgId::unterminatedblkcomment);
             return;
         }
         if (c == '*' && Peek() == '/')
@@ -638,7 +638,7 @@ bool Lexer::ScanStringBody()
         int c = Peek();
         if (c == -1 || c == '\n')
         {
-            Message(loc_, MsgType::error, MsgId::unterminatedstringliteral);
+            Message(loc_, MsgType::error, MsgId::unterminatedstrliteral);
             return false;
         }
         if (c == '"')
@@ -652,7 +652,7 @@ bool Lexer::ScanStringBody()
             if (Peek() == -1)
             {
                 Message(loc_, MsgType::error,
-                    MsgId::unterminatedstringliteral);
+                    MsgId::unterminatedstrliteral);
                 return false;
             }
             Next();
@@ -733,7 +733,7 @@ Token* Lexer::ScanCharacterConstant()
         if (c == -1 || c == '\n')
         {
             Message(loc_, MsgType::error,
-                MsgId::unterminatedcharacterconstant);
+                MsgId::unterminatedcharconst);
             break;
         }
         if (c == '\'')
@@ -749,7 +749,7 @@ Token* Lexer::ScanCharacterConstant()
             if (Peek() == -1)
             {
                 Message(loc_, MsgType::error,
-                    MsgId::unterminatedcharacterconstant);
+                    MsgId::unterminatedcharconst);
                 break;
             }
             Next();
@@ -757,7 +757,7 @@ Token* Lexer::ScanCharacterConstant()
     }
 
     if (!haschar)
-        Message(loc_, MsgType::error, MsgId::invalidcharacter);
+        Message(loc_, MsgType::error, MsgId::invalidchar);
 
     return MakeToken(Token::I_CONSTANT);
 }
