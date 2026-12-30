@@ -47,7 +47,7 @@ enum class MsgId
     staticassertfailed,
     unexpstoragespec,
     dupstoragespec,
-    unexpfunctionspec,
+    unexpfuncspec,
     unexpalignspec,
     twoormoredatatys,
     atomicnotsupported,
