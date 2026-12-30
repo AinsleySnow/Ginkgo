@@ -165,8 +165,6 @@ public:
         F_CONSTANT,
         LITERAL,
         FUNC_NAME,
-        TYPEDEF_NAME,
-        ENUMERATION_CONSTANT,
         GKVAARG,
 
         // For the parser, a identifier is a typedef name or user defined type
@@ -258,11 +256,6 @@ public:
     bool IsLiteral() const { return tag_ == LITERAL; }
     bool IsConstant() const { return CONSTANT <= tag_ && tag_ <= F_CONSTANT; }
     bool IsIdentifier() const { return IDENTIFIER == tag_; }
-    bool IsIdentifierName() const
-    {
-        return tag_ == IDENTIFIER || tag_ == TYPEDEF_NAME ||
-            tag_ == ENUMERATION_CONSTANT;
-    }
     bool IsEOF() const { return tag_ == Token::END; }
     bool IsTypeQualifier() const
     {

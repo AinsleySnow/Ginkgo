@@ -1,17 +1,60 @@
 #include "Parser.h"
 #include "messages/Msg.h"
 #include <algorithm>
+#include <cassert>
 #include <cctype>
 
-static bool IsTypeName(const Token* tok)
+void Parser::CheckType::EnterScope()
 {
-    return tok->IsTypeSpecQual() || tok->tag_ == Token::TYPEDEF_NAME;
+    scopes_.emplace_back();
 }
 
-static bool IsDeclaratorName(const Token* tok)
+void Parser::CheckType::LeaveScope()
 {
-    return tok->tag_ == Token::IDENTIFIER ||
-        tok->tag_ == Token::ENUMERATION_CONSTANT;
+    assert(scopes_.size() > 1);
+    scopes_.pop_back();
+}
+
+void Parser::CheckType::AddIdentifier(const std::string& name, Type type)
+{
+    scopes_.back().emplace(name, type);
+}
+
+Parser::CheckType::Type Parser::CheckType::operator()(
+    const std::string& name) const
+{
+    for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it)
+    {
+        auto result = it->find(name);
+        if (result != it->end())
+            return result->second;
+    }
+    return Type::identifier;
+}
+
+bool Parser::IsTypedefName(const Token* tok) const
+{
+    return tok->IsIdentifier() &&
+        checktype_(tok->str_) == CheckType::Type::typedefname;
+}
+
+bool Parser::IsEnumConstant(const Token* tok) const
+{
+    return tok->IsIdentifier() &&
+        checktype_(tok->str_) == CheckType::Type::enumconst;
+}
+
+bool Parser::IsTypeName(const Token* tok) const
+{
+    return tok->IsTypeSpecQual() || IsTypedefName(tok);
+}
+
+bool Parser::IsDeclarationStart(const Token* tok)
+{
+    if (tok->IsDecl() || IsTypedefName(tok))
+        return true;
+
+    return tok->tag_ == '[' && ts_.Peek2()->tag_ == '[';
 }
 
 static Tag TagOf(int tag)
@@ -81,13 +124,16 @@ TransUnitPtr Parser::ParseTransUnit()
         else if (ts_.Test(Token::ATTRIBUTE))
         {
             // GNU extension: function/type/variable attributes
-            TryAttributeSpecList();
+            TryGNUAttrSpecList();
             ts_.Expect(';');
         }
         else
         {
+            auto start = ts_.Mark();
             auto decl = ParseDecl();
             transunit->AddDecl(std::move(decl));
+            if (ts_.Mark() == start)
+                ts_.Next();
         }
     }
 
@@ -108,10 +154,10 @@ ExprPtr Parser::ParseCommaExpr()
         auto list = dynamic_cast<ExprList*>(lhs.get());
         if (!list)
         {
-            auto newList = std::make_unique<ExprList>();
-            newList->Append(std::move(lhs));
-            newList->Append(std::move(rhs));
-            lhs = std::move(newList);
+            auto newlist = std::make_unique<ExprList>();
+            newlist->Append(std::move(lhs));
+            newlist->Append(std::move(rhs));
+            lhs = std::move(newlist);
         }
         else
             list->Append(std::move(rhs));
@@ -126,11 +172,12 @@ ExprPtr Parser::ParsePrimaryExpr()
     switch (tok->tag_)
     {
     case Token::IDENTIFIER:
+        if (IsEnumConstant(tok))
+            return std::make_unique<EnumConst>(tok->str_);
         return std::make_unique<IdentExpr>(tok->str_);
 
     case Token::I_CONSTANT:
     case Token::F_CONSTANT:
-    case Token::ENUMERATION_CONSTANT:
     case Token::TRUE:
     case Token::FALSE:
     case Token::NULLPTR:
@@ -180,8 +227,6 @@ ExprPtr Parser::ParseConstant(const Token* tok)
 
     else if (tok->tag_ == Token::F_CONSTANT)
         return ParseFloat(tok);
-    else if (tok->tag_ == Token::ENUMERATION_CONSTANT)
-        return std::make_unique<EnumConst>(str);
     else if (tok->tag_ == Token::TRUE)
         return std::make_unique<ConstExpr>(true);
     else if (tok->tag_ == Token::FALSE)
@@ -313,8 +358,8 @@ ExprPtr Parser::ParsePostfixExpr()
         return ParsePostfixExprTail(ParseGKVaArgExpr());
 
     // TODO: compound literal (no Expr node yet).
-    auto primExpr = ParsePrimaryExpr();
-    return ParsePostfixExprTail(std::move(primExpr));
+    auto primexpr = ParsePrimaryExpr();
+    return ParsePostfixExprTail(std::move(primexpr));
 }
 
 // Return the constructed postfix expression
@@ -361,7 +406,7 @@ ExprPtr Parser::ParseSubScripting(ExprPtr pointer)
 ExprPtr Parser::ParseMemberRef(const Token* tok, Tag op, ExprPtr lhs)
 {
     auto field = ts_.Next();
-    if (!field->IsIdentifierName())
+    if (!field->IsIdentifier())
     {
         Message(*field, MsgType::error, MsgId::exptoken,
             "(identifier)", field->str_.c_str());
@@ -480,7 +525,7 @@ ExprPtr Parser::ParseUnaryOp(Tag op)
 DeclPtr Parser::ParseTypeName()
 {
     auto declspec = ParseSpecQual();
-    auto decl = ParseDeclarator(false);
+    auto decl = ParseDeclarator(DeclContext::abstract);
     if (!decl)
         return declspec;
 
@@ -710,11 +755,11 @@ ExprPtr Parser::ParseConditionalExpr()
     if (!ts_.Try('?'))
         return cond;
 
-    auto exprTrue = ParseExpr();
+    auto exprtrue = ParseExpr();
     ts_.Expect(':');
-    auto exprFalse = ParseConditionalExpr();
+    auto exprfalse = ParseConditionalExpr();
     return std::make_unique<CondExpr>(
-        std::move(cond), std::move(exprTrue), std::move(exprFalse));
+        std::move(cond), std::move(exprtrue), std::move(exprfalse));
 }
 
 ExprPtr Parser::ParseAssignExpr()
@@ -796,7 +841,7 @@ DeclStmtPtr Parser::ParseDecl()
 
     // declaration -> attribute_declaration
     if (ts_.Test('[') && ts_.Peek2()->tag_ == '[' &&
-        ParseAttributeDeclaration())
+        ParseAttrDecl())
         return nullptr;
 
     // declaration -> static_assert_declaration
@@ -807,6 +852,7 @@ DeclStmtPtr Parser::ParseDecl()
     }
 
     auto declspec = ParseDeclSpec();
+    const bool istypedef = declspec->Storage().IsTypedef();
     if (ts_.Try(';'))
         return std::make_unique<DeclStmt>(std::move(declspec));
 
@@ -814,7 +860,7 @@ DeclStmtPtr Parser::ParseDecl()
     // declaration_specifiers declarator prefix. Parse the first
     // declarator before an init-declarator list so that a following
     // compound statement can be recognized as the function body.
-    auto initdecl = ParseInitDeclarator();
+    auto initdecl = ParseInitDeclarator(istypedef);
 
     // function_definition
     if (initdecl && !initdecl->initalizer_ && ts_.Test('{') &&
@@ -831,18 +877,14 @@ DeclStmtPtr Parser::ParseDecl()
         decllist->Append(std::move(initdecl));
     while (ts_.Try(','))
     {
-        auto more = ParseInitDeclarator();
+        auto more = ParseInitDeclarator(istypedef);
         if (more)
             decllist->Append(std::move(more));
     }
 
     std::shared_ptr<DeclSpec> spec(std::move(declspec));
     for (auto& initdecl : *decllist)
-    {
-        // TODO: record the declared identifier as an ordinary
-        // identifier or a typedef name.
         initdecl->declarator_->InnerMost()->SetChild(spec);
-    }
     ts_.Expect(';');
 
     return std::make_unique<DeclStmt>(std::move(decllist));
@@ -850,13 +892,15 @@ DeclStmtPtr Parser::ParseDecl()
 
 DeclStmtPtr Parser::ParseFuncDef(DeclSpecPtr declspec, DeclPtr declarator)
 {
-    // TODO: record parameter names in the function scope.
+    auto objdef = declarator->ToObjDef();
+    auto funcdef = objdef->Child()->ToFuncDef();
     ts_.Expect('{');
-    auto compound = ParseCompoundStmt();
+    auto compound = ParseCompoundStmt(
+        funcdef ? funcdef->RawParamList() : nullptr);
 
     std::shared_ptr<DeclSpec> spec(std::move(declspec));
     declarator->InnerMost()->SetChild(spec);
-    declarator->ToObjDef()->SetCompound(std::move(compound));
+    objdef->SetCompound(std::move(compound));
 
     return std::make_unique<DeclStmt>(std::move(declarator));
 }
@@ -878,114 +922,130 @@ DeclSpecPtr Parser::ParseSpecQual()
 DeclSpecPtr Parser::ParseDeclSpecifiers(bool specqual)
 {
     auto declspec = std::make_unique<DeclSpec>();
+    bool hastyspec = false;
 
     for (;;)
     {
         auto tok = ts_.Peek();
-        switch (tok->tag_)
+        if (tok->IsIdentifier() && !hastyspec && IsTypedefName(tok))
         {
-        case Token::INLINE:
-        case Token::NORETURN:
-            ts_.Next();
-            if (specqual)
-                Message(*tok, MsgType::error, MsgId::unexpfuncspec);
-            else
-                declspec->SetFuncSpec(TagOf(tok->tag_));
-            break;
-
-        case Token::ALIGNAS:
-            ts_.Next();
-            declspec->AddAlignSpec(ParseAlignas());
-            break;
-
-        case Token::TYPEDEF:
-        case Token::EXTERN:
-        case Token::STATIC:
-        case Token::THREAD:
-        case Token::AUTO:
-        case Token::REGISTER:
-        case Token::CONSTEXPR:
-            ts_.Next();
-            if (specqual)
-                Message(*tok, MsgType::error, MsgId::unexpstoragespec);
-            else
-                declspec->SetStorage(TagOf(tok->tag_));
-            break;
-
-        case Token::CONST:
-        case Token::RESTRICT:
-        case Token::VOLATILE:
-            ts_.Next();
-            declspec->SetQual(TagOf(tok->tag_));
-            break;
-
-        case Token::VOID:
-        case Token::CHAR:
-        case Token::SHORT:
-        case Token::INT:
-        case Token::LONG:
-        case Token::FLOAT:
-        case Token::DOUBLE:
-        case Token::SIGNED:
-        case Token::UNSIGNED:
-        case Token::BOOL:
-        case Token::COMPLEX:
-        case Token::IMAGINARY:
-            ts_.Next();
-            declspec->AddTypeSpec(
-                std::make_unique<TypeSpec>(TagOf(tok->tag_)));
-            break;
-
-        case Token::DEC32:
-        case Token::DEC64:
-        case Token::DEC128:
-            // TODO: decimal types are not supported.
-            ts_.Next();
-            break;
-
-        case Token::BITINT:
-            ts_.Next();
-            ParseBitIntSpecifier();
-            break;
-
-        case Token::ATOMIC:
-            ts_.Next();
-            if (ts_.Test('('))
-                declspec->AddTypeSpec(ParseAtomicTypeSpecifier());
-            else
-                declspec->SetQual(Tag::_atomic);
-            break;
-
-        case Token::STRUCT:
-        case Token::UNION:
-            ts_.Next();
-            declspec->AddTypeSpec(ParseStructUnionSpec(TagOf(tok->tag_)));
-            break;
-
-        case Token::ENUM:
-            ts_.Next();
-            declspec->AddTypeSpec(ParseEnumSpec());
-            break;
-
-        case Token::TYPEOF:
-        case Token::TYPEOF_UNQUAL:
-            ts_.Next();
-            declspec->AddTypeSpec(
-                ParseTypeofSpecifier(TagOf(tok->tag_)));
-            break;
-
-        case Token::TYPEDEF_NAME:
             ts_.Next();
             declspec->AddTypeSpec(
                 std::make_unique<TypedefSpec>(std::string(tok->str_)));
-            break;
+            hastyspec = true;
+        }
+        else
+        {
+            switch (tok->tag_)
+            {
+            case Token::INLINE:
+            case Token::NORETURN:
+                ts_.Next();
+                if (specqual)
+                    Message(*tok, MsgType::error, MsgId::unexpfuncspec);
+                else
+                    declspec->SetFuncSpec(TagOf(tok->tag_));
+                break;
 
-        default:
-            return declspec;
+            case Token::ALIGNAS:
+                ts_.Next();
+                declspec->AddAlignSpec(ParseAlignas());
+                break;
+
+            case Token::TYPEDEF:
+            case Token::EXTERN:
+            case Token::STATIC:
+            case Token::THREAD:
+            case Token::AUTO:
+            case Token::REGISTER:
+            case Token::CONSTEXPR:
+                ts_.Next();
+                if (specqual)
+                    Message(*tok, MsgType::error, MsgId::unexpstoragespec);
+                else
+                    declspec->SetStorage(TagOf(tok->tag_));
+                break;
+
+            case Token::CONST:
+            case Token::RESTRICT:
+            case Token::VOLATILE:
+                ts_.Next();
+                declspec->SetQual(TagOf(tok->tag_));
+                break;
+
+            case Token::VOID:
+            case Token::CHAR:
+            case Token::SHORT:
+            case Token::INT:
+            case Token::LONG:
+            case Token::FLOAT:
+            case Token::DOUBLE:
+            case Token::SIGNED:
+            case Token::UNSIGNED:
+            case Token::BOOL:
+            case Token::COMPLEX:
+            case Token::IMAGINARY:
+                ts_.Next();
+                declspec->AddTypeSpec(
+                    std::make_unique<TypeSpec>(TagOf(tok->tag_)));
+                hastyspec = true;
+                break;
+
+            case Token::DEC32:
+            case Token::DEC64:
+            case Token::DEC128:
+                // TODO: decimal types are not supported.
+                ts_.Next();
+                hastyspec = true;
+                break;
+
+            case Token::BITINT:
+                ts_.Next();
+                ParseBitIntSpecifier();
+                hastyspec = true;
+                break;
+
+            case Token::ATOMIC:
+                ts_.Next();
+                if (ts_.Test('('))
+                {
+                    declspec->AddTypeSpec(ParseAtomicTypeSpecifier());
+                    hastyspec = true;
+                }
+                else
+                    declspec->SetQual(Tag::_atomic);
+                break;
+
+            case Token::STRUCT:
+            case Token::UNION:
+                ts_.Next();
+                declspec->AddTypeSpec(ParseStructUnionSpec(TagOf(tok->tag_)));
+                hastyspec = true;
+                break;
+
+            case Token::ENUM:
+                ts_.Next();
+                declspec->AddTypeSpec(ParseEnumSpec());
+                hastyspec = true;
+                break;
+
+            case Token::TYPEOF:
+            case Token::TYPEOF_UNQUAL:
+                ts_.Next();
+                declspec->AddTypeSpec(
+                    ParseTypeofSpecifier(TagOf(tok->tag_)));
+                hastyspec = true;
+                break;
+
+            default:
+                if (!hastyspec && !declspec->Storage().IsAuto())
+                    Message(*tok, MsgType::error, MsgId::exptyspec);
+                return declspec;
+            }
         }
 
         if (!specqual && ts_.Test('[') && ts_.Peek2()->tag_ == '[')
-            ParseAttributeSpecifierSequence();
+            ParseAttrSpecSeq();
     }
 }
 
@@ -1037,11 +1097,11 @@ void Parser::ParseBitIntSpecifier()
 std::unique_ptr<HeterSpec> Parser::ParseStructUnionSpec(Tag tag)
 {
     if (ts_.Test('[') && ts_.Peek2()->tag_ == '[')
-        ParseAttributeSpecifierSequence();
+        ParseAttrSpecSeq();
 
     std::string name;
     bool named = false;
-    if (ts_.Peek()->IsIdentifierName())
+    if (ts_.Peek()->IsIdentifier())
     {
         named = true;
         name = ts_.Next()->str_;
@@ -1090,7 +1150,7 @@ DeclPtr Parser::ParseMemberDeclaration()
     }
 
     if (ts_.Test('[') && ts_.Peek2()->tag_ == '[')
-        ParseAttributeSpecifierSequence();
+        ParseAttrSpecSeq();
 
     auto declspec = ParseSpecQual();
     if (ts_.Try(';'))
@@ -1129,7 +1189,7 @@ DeclPtr Parser::ParseMemberDeclarator()
         return std::make_unique<BitFieldDef>(std::move(width));
     }
 
-    auto decl = ParseDeclarator(true);
+    auto decl = ParseDeclarator(DeclContext::named);
     if (!decl || !decl->ToObjDef())
     {
         Message(*ts_.Peek(), MsgType::error, MsgId::expident);
@@ -1149,18 +1209,21 @@ DeclPtr Parser::ParseMemberDeclarator()
 std::unique_ptr<EnumSpec> Parser::ParseEnumSpec()
 {
     if (ts_.Test('[') && ts_.Peek2()->tag_ == '[')
-        ParseAttributeSpecifierSequence();
+        ParseAttrSpecSeq();
 
     std::string name;
     bool named = false;
-    if (ts_.Peek()->IsIdentifierName())
+    if (ts_.Peek()->IsIdentifier())
     {
         named = true;
         name = ts_.Next()->str_;
     }
 
+    // In a member declaration, 'enum E : 3;' is a bit-field rather
+    // than an enum with an underlying type.  Only consume the colon
+    // as an enum type specifier when a type name follows it.
     std::unique_ptr<Declaration> underlying;
-    if (ts_.Test(':'))
+    if (ts_.Test(':') && IsTypeName(ts_.Peek2()))
         underlying = ParseEnumTypeSpecifier();
 
     if (ts_.Try('{'))
@@ -1215,15 +1278,17 @@ std::unique_ptr<EnumList> Parser::ParseEnumeratorList()
 std::unique_ptr<EnumConst> Parser::ParseEnumerator()
 {
     const Token* tok = ts_.Peek();
-    if (!tok->IsIdentifierName())
+    if (!tok->IsIdentifier())
     {
         Message(*tok, MsgType::error, MsgId::expident);
         return std::make_unique<EnumConst>(std::string{});
     }
     ts_.Next();
+    checktype_.AddIdentifier(
+        tok->str_, CheckType::Type::enumconst);
 
     if (ts_.Test('[') && ts_.Peek2()->tag_ == '[')
-        ParseAttributeSpecifierSequence();
+        ParseAttrSpecSeq();
 
     std::unique_ptr<Expr> value;
     if (ts_.Try('='))
@@ -1267,10 +1332,10 @@ DeclPtr Parser::ParsePointer()
     return std::make_unique<PtrDef>(qual);
 }
 
-DeclPtr Parser::ParseDeclarator(bool allowname)
+DeclPtr Parser::ParseDeclarator(DeclContext context)
 {
     auto pointer = ParsePointer();
-    auto direct = ParseDirectDeclarator(allowname);
+    auto direct = ParseDirectDeclarator(context);
     if (direct)
     {
         if (pointer)
@@ -1280,12 +1345,14 @@ DeclPtr Parser::ParseDeclarator(bool allowname)
     return pointer;
 }
 
-DeclPtr Parser::ParseDirectDeclarator(bool allowname)
+DeclPtr Parser::ParseDirectDeclarator(DeclContext context)
 {
     DeclPtr direct;
     auto tok = ts_.Peek();
+    const bool allowname = context != DeclContext::abstract;
 
-    if (allowname && IsDeclaratorName(tok))
+    // direct_declarator -> IDENTIFIER
+    if (allowname && tok->IsIdentifier())
     {
         ts_.Next();
         direct = std::make_unique<ObjDef>(tok->str_);
@@ -1293,39 +1360,35 @@ DeclPtr Parser::ParseDirectDeclarator(bool allowname)
     else if (tok->tag_ == '(')
     {
         ts_.Next();
-        auto next = ts_.Peek();
         bool funcsuffix = false;
 
-        if (next->tag_ == ')' || next->tag_ == Token::ELLIPSIS)
-            funcsuffix = true;
-        else if (next->IsIdentifierName())
+        if (context != DeclContext::named)
         {
-            funcsuffix = !allowname ||
-                next->tag_ == Token::TYPEDEF_NAME;
+            auto next = ts_.Peek();
+            // '(' ')' or '(' '...'
+            if (next->tag_ == ')' || next->tag_ == Token::ELLIPSIS)
+                funcsuffix = true;
+            else if (next->IsIdentifier())
+            {
+                funcsuffix = context == DeclContext::abstract ||
+                    IsTypedefName(next);
+            }
+            // attribute for function parameters
+            else if (next->tag_ == '[')
+                funcsuffix = ts_.Peek2()->tag_ == '[';
+            else if (next->IsDecl())
+                funcsuffix = true;
         }
-        else if (next->tag_ == '[')
-            funcsuffix = ts_.Peek2()->tag_ == '[';
-        else if (next->IsDecl())
-            funcsuffix = true;
 
         if (funcsuffix)
+            direct = ParseFuncSuffixTail();
+        else // direct_declarator -> '(' declarator ')'
         {
-            if (ts_.Try(')'))
-                direct = std::make_unique<FuncDef>();
-            else
-            {
-                auto params = ParseParamList();
-                ts_.Expect(')');
-                direct = std::make_unique<FuncDef>(std::move(params));
-            }
-        }
-        else
-        {
-            direct = ParseDeclarator(allowname);
+            direct = ParseDeclarator(context);
             ts_.Expect(')');
         }
     }
-    else if (tok->tag_ == '[')
+    else if (tok->tag_ == '[' && context != DeclContext::named)
         direct = ParseArraySuffix();
     else
         return nullptr;
@@ -1336,7 +1399,7 @@ DeclPtr Parser::ParseDirectDeclarator(bool allowname)
     for (;;)
     {
         if (ts_.Test('[') && ts_.Peek2()->tag_ == '[')
-            ParseAttributeSpecifierSequence();
+            ParseAttrSpecSeq();
         else if (ts_.Test('['))
             direct->InnerMost()->SetChild(ParseArraySuffix());
         else if (ts_.Test('('))
@@ -1351,10 +1414,10 @@ DeclPtr Parser::ParseDirectDeclarator(bool allowname)
 std::unique_ptr<ArrayDef> Parser::ParseArraySuffix()
 {
     ts_.Expect('[');
-    bool isStatic = ts_.Try(Token::STATIC);
+    bool isstatic = ts_.Try(Token::STATIC);
     auto qual = ParseTypeQualifierList();
-    if (!isStatic)
-        isStatic = ts_.Try(Token::STATIC);
+    if (!isstatic)
+        isstatic = ts_.Try(Token::STATIC);
 
     auto array = std::make_unique<ArrayDef>();
 
@@ -1363,7 +1426,7 @@ std::unique_ptr<ArrayDef> Parser::ParseArraySuffix()
     else if (!ts_.Test(']'))
         array->Size() = ParseAssignExpr();
 
-    array->Static() = isStatic;
+    array->Static() = isstatic;
     array->Qual() = qual;
     ts_.Expect(']');
 
@@ -1373,11 +1436,21 @@ std::unique_ptr<ArrayDef> Parser::ParseArraySuffix()
 std::unique_ptr<FuncDef> Parser::ParseFunctionSuffix()
 {
     ts_.Expect('(');
+    return ParseFuncSuffixTail();
+}
+
+std::unique_ptr<FuncDef> Parser::ParseFuncSuffixTail()
+{
+    checktype_.EnterScope();
     if (ts_.Try(')'))
+    {
+        checktype_.LeaveScope();
         return std::make_unique<FuncDef>();
+    }
 
     auto params = ParseParamList();
     ts_.Expect(')');
+    checktype_.LeaveScope();
     return std::make_unique<FuncDef>(std::move(params));
 }
 
@@ -1408,12 +1481,16 @@ std::unique_ptr<ParamList> Parser::ParseParamList()
 DeclPtr Parser::ParseParamDecl()
 {
     if (ts_.Test('[') && ts_.Peek2()->tag_ == '[')
-        ParseAttributeSpecifierSequence();
+        ParseAttrSpecSeq();
 
     auto declspec = ParseDeclSpec();
-    auto decl = ParseDeclarator(true);
+    auto decl = ParseDeclarator(DeclContext::optional);
     if (!decl)
         return declspec;
+
+    if (auto obj = decl->ToObjDef())
+        checktype_.AddIdentifier(
+            obj->Name(), CheckType::Type::identifier);
 
     std::shared_ptr<DeclSpec> spec(std::move(declspec));
     decl->InnerMost()->SetChild(spec);
@@ -1466,9 +1543,9 @@ void Parser::ParseBracedInitializer()
     }
 }
 
-std::unique_ptr<InitDecl> Parser::ParseInitDeclarator()
+std::unique_ptr<InitDecl> Parser::ParseInitDeclarator(bool isTypedef)
 {
-    auto decl = ParseDeclarator(true);
+    auto decl = ParseDeclarator(DeclContext::named);
     if (!decl || !decl->ToObjDef())
     {
         Message(*ts_.Peek(), MsgType::error, MsgId::expident);
@@ -1479,34 +1556,18 @@ std::unique_ptr<InitDecl> Parser::ParseInitDeclarator()
     initdecl->declarator_ = std::move(decl);
     if (ts_.Try('='))
         initdecl->initalizer_ = ParseInitializer();
-    return initdecl;
-}
 
-std::unique_ptr<DeclList> Parser::ParseInitDeclaratorList()
-{
-    auto decllist = std::make_unique<DeclList>();
-    for (;;)
-    {
-        auto initdecl = ParseInitDeclarator();
-        if (initdecl)
-            decllist->Append(std::move(initdecl));
-        if (!ts_.Try(','))
-            break;
-    }
-    return decllist;
+    checktype_.AddIdentifier(
+        initdecl->declarator_->ToObjDef()->Name(),
+        isTypedef ? CheckType::Type::typedefname :
+            CheckType::Type::identifier);
+
+    return initdecl;
 }
 
 /*
  * Statements
  */
-
-static bool IsDeclarationStart(const Token* tok, TokenSeq& ts)
-{
-    if (tok->IsDecl() || tok->tag_ == Token::TYPEDEF_NAME)
-        return true;
-
-    return tok->tag_ == '[' && ts.Peek2()->tag_ == '[';
-}
 
 StmtPtr Parser::ParseStmt()
 {
@@ -1518,7 +1579,7 @@ StmtPtr Parser::ParseStmt()
 
     auto tok = ts_.Next();
 
-    if (tok->IsIdentifierName() && ts_.Test(':'))
+    if (tok->IsIdentifier() && ts_.Test(':'))
     {
         auto label = ParseLabelStmt(tok);
         auto stmt = ParseStmt();
@@ -1573,9 +1634,18 @@ StmtPtr Parser::ParseStmt()
     return std::make_unique<ExprStmt>(std::move(expr));
 }
 
-std::unique_ptr<CompoundStmt> Parser::ParseCompoundStmt(FuncType* funcType)
+std::unique_ptr<CompoundStmt> Parser::ParseCompoundStmt(
+    const ParamList* params)
 {
-    ts_.EnterScope();
+    checktype_.EnterScope();
+    if (params)
+    {
+        for (const auto& param : params->GetParamList())
+            if (auto obj = param->ToObjDef())
+                checktype_.AddIdentifier(
+                    obj->Name(), CheckType::Type::identifier);
+    }
+
     auto compound = std::make_unique<CompoundStmt>();
 
     while (!ts_.Try('}'))
@@ -1608,14 +1678,14 @@ std::unique_ptr<CompoundStmt> Parser::ParseCompoundStmt(FuncType* funcType)
             continue;
         }
 
-        if (tok->IsIdentifierName() && ts_.Peek2()->tag_ == ':')
+        if (tok->IsIdentifier() && ts_.Peek2()->tag_ == ':')
         {
             auto label = ts_.Next();
             compound->Append(ParseLabelStmt(label));
             continue;
         }
 
-        if (IsDeclarationStart(tok, ts_))
+        if (IsDeclarationStart(tok))
         {
             if (auto decl = ParseDecl())
                 compound->Append(std::move(decl));
@@ -1625,7 +1695,7 @@ std::unique_ptr<CompoundStmt> Parser::ParseCompoundStmt(FuncType* funcType)
         compound->Append(ParseStmt());
     }
 
-    ts_.LeaveScope();
+    checktype_.LeaveScope();
     return compound;
 }
 
@@ -1649,13 +1719,13 @@ StmtPtr Parser::ParseIfStmt()
 
 StmtPtr Parser::ParseForStmt()
 {
-    ts_.EnterScope();
+    checktype_.EnterScope();
     ts_.Expect('(');
 
     StmtPtr decl;
     ExprPtr init;
 
-    if (IsDeclarationStart(ts_.Peek(), ts_))
+    if (IsDeclarationStart(ts_.Peek()))
     {
         decl = ParseDecl();
     }
@@ -1680,7 +1750,7 @@ StmtPtr Parser::ParseForStmt()
     }
 
     auto body = ParseStmt();
-    ts_.LeaveScope();
+    checktype_.LeaveScope();
 
     if (decl)
     {
@@ -1772,13 +1842,13 @@ StmtPtr Parser::ParseLabelStmt(const Token* label)
     return std::make_unique<LabelStmt>(label->str_);
 }
 
-void Parser::ParseAttributeSpecifierSequence()
+void Parser::ParseAttrSpecSeq()
 {
     while (ts_.Test('[') && ts_.Peek2()->tag_ == '[')
-        ParseAttributeSpecifier();
+        ParseAttrSpec();
 }
 
-void Parser::ParseAttributeSpecifier()
+void Parser::ParseAttrSpec()
 {
     ts_.Expect('[');
     ts_.Expect('[');
@@ -1822,9 +1892,9 @@ void Parser::ParseAttributeSpecifier()
     ts_.Expect(']');
 }
 
-bool Parser::ParseAttributeDeclaration()
+bool Parser::ParseAttrDecl()
 {
-    ParseAttributeSpecifierSequence();
+    ParseAttrSpecSeq();
     return ts_.Try(';');
 }
 
@@ -1833,20 +1903,20 @@ bool Parser::ParseAttributeDeclaration()
  */
 
  // Attribute
-void Parser::TryAttributeSpecList()
+void Parser::TryGNUAttrSpecList()
 {
     while (ts_.Try(Token::ATTRIBUTE))
-        ParseAttributeSpec();
+        ParseGNUAttrSpec();
 }
 
-void Parser::ParseAttributeSpec()
+void Parser::ParseGNUAttrSpec()
 {
     ts_.Expect('(');
     ts_.Expect('(');
 
     while (!ts_.Try(')'))
     {
-        ParseAttribute();
+        ParseGNUAttr();
         if (!ts_.Try(','))
         {
             ts_.Expect(')');
@@ -1856,7 +1926,7 @@ void Parser::ParseAttributeSpec()
     ts_.Expect(')');
 }
 
-void Parser::ParseAttribute()
+void Parser::ParseGNUAttr()
 {
     if (!ts_.Test(Token::IDENTIFIER))
         return;
@@ -1867,11 +1937,7 @@ void Parser::ParseAttribute()
 
         ts_.Expect(Token::IDENTIFIER);
         if (ts_.Test(','))
-        {
-            while (ts_.Try(','))
-            {
-            }
-        }
+            while (ts_.Try(','));
         ts_.Try(')');
     }
 }

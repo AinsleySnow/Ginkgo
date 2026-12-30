@@ -7,47 +7,9 @@
 #include <cassert>
 #include <cstddef>
 #include <fstream>
-#include <map>
 #include <memory>
 #include <string>
 #include <vector>
-
-
-// Keeps the parser-visible classification of identifiers.
-// A name can be an ordinary identifier, a typedef name or an
-// enumeration constant.  Scope changes are driven explicitly by the
-// parser so that lookahead and backtracking do not change the table.
-class CheckType
-{
-public:
-    CheckType() { EnterScope(); }
-
-    void EnterScope() { scopes_.emplace_back(); }
-    void LeaveScope()
-    {
-        assert(scopes_.size() > 1);
-        scopes_.pop_back();
-    }
-
-    void AddIdentifier(const std::string& name, int type)
-    {
-        scopes_.back().emplace(name, type);
-    }
-
-    int operator()(const std::string& name) const
-    {
-        for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it)
-        {
-            auto result = it->find(name);
-            if (result != it->end())
-                return result->second;
-        }
-        return Token::IDENTIFIER;
-    }
-
-private:
-    std::vector<std::map<std::string, int>> scopes_{};
-};
 
 
 // A lazy token stream over a Lexer.
@@ -81,11 +43,6 @@ public:
     void DiscardBefore(std::size_t pos);
     void DiscardConsumed() { DiscardBefore(begin_); }
 
-    void EnterScope();
-    void LeaveScope();
-    void AddIdentifier(const std::string& name, int type);
-    int LookupIdentifier(const std::string& name) const;
-
 private:
     void Fetch();
     void Ensure(std::size_t n);
@@ -94,7 +51,6 @@ private:
     std::unique_ptr<std::ifstream> file_{};
     std::unique_ptr<Lexer> lexer_{};
 
-    CheckType checktype_{};
     std::vector<const Token*> tokList_{};
 
     std::size_t begin_{};

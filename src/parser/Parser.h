@@ -1,7 +1,10 @@
 #ifndef _PARSER_H_
 #define _PARSER_H_
 
+#include <map>
 #include <memory>
+#include <string>
+#include <vector>
 
 #include "ast/CType.h"
 #include "ast/Declaration.h"
@@ -18,6 +21,40 @@ using TransUnitPtr = std::unique_ptr<TransUnit>;
 
 class Parser
 {
+private:
+    class CheckType
+    {
+    public:
+        enum class Type
+        {
+            identifier,
+            typedefname,
+            enumconst
+        };
+
+        CheckType() { EnterScope(); }
+
+        void EnterScope();
+        void LeaveScope();
+        void AddIdentifier(const std::string& name, Type type);
+        Type operator()(const std::string& name) const;
+
+    private:
+        std::vector<std::map<std::string, Type>> scopes_;
+    };
+
+    enum class DeclContext
+    {
+        named, // must declare a name
+        optional, // as literal
+        abstract // name is not allowed
+    };
+
+    bool IsTypeName(const Token* tok) const;
+    bool IsTypedefName(const Token* tok) const;
+    bool IsEnumConstant(const Token* tok) const;
+    bool IsDeclarationStart(const Token* tok);
+
 public:
     Parser(TokenSeq& ts) : ts_(ts) {}
     TransUnitPtr Parse();
@@ -92,22 +129,22 @@ private:
     std::unique_ptr<EnumList> ParseEnumeratorList();
     QualType ParseTypeQualifierList();
     DeclPtr ParsePointer();
-    DeclPtr ParseDeclarator(bool allowName);
+    DeclPtr ParseDeclarator(DeclContext context);
     std::unique_ptr<ArrayDef> ParseArraySuffix();
     std::unique_ptr<FuncDef> ParseFunctionSuffix();
+    std::unique_ptr<FuncDef> ParseFuncSuffixTail();
     std::unique_ptr<ParamList> ParseParamList();
     DeclPtr ParseParamDecl();
-    DeclPtr ParseDirectDeclarator(bool allowName);
+    DeclPtr ParseDirectDeclarator(DeclContext context);
 
     // Initializer
     ExprPtr ParseInitializer();
     void ParseBracedInitializer();
-    std::unique_ptr<InitDecl> ParseInitDeclarator();
-    std::unique_ptr<DeclList> ParseInitDeclaratorList();
+    std::unique_ptr<InitDecl> ParseInitDeclarator(bool isTypedef);
 
     // Statements
     StmtPtr ParseStmt();
-    std::unique_ptr<CompoundStmt> ParseCompoundStmt(FuncType* funcType = nullptr);
+    std::unique_ptr<CompoundStmt> ParseCompoundStmt(const ParamList* params = nullptr);
     StmtPtr ParseIfStmt();
     StmtPtr ParseSwitchStmt();
     StmtPtr ParseWhileStmt();
@@ -122,21 +159,22 @@ private:
     StmtPtr ParseDefaultStmt();
 
     // C23 attributes
-    void ParseAttributeSpecifierSequence();
-    void ParseAttributeSpecifier();
+    void ParseAttrSpecSeq();
+    void ParseAttrSpec();
 
     // Parses leading C23 attributes; returns true when they form a
     // standalone attribute declaration, i.e. the trailing ';' is consumed.
     // Otherwise the following declaration is left to the caller.
-    bool ParseAttributeDeclaration();
+    bool ParseAttrDecl();
 
     // GNU extensions
-    void TryAttributeSpecList();
-    void ParseAttributeSpec();
-    void ParseAttribute();
+    void TryGNUAttrSpecList();
+    void ParseGNUAttrSpec();
+    void ParseGNUAttr();
 
 private:
     TokenSeq& ts_;
+    CheckType checktype_;
 };
 
 #endif

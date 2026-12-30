@@ -1,4 +1,5 @@
 #include "parser/TokenSeq.h"
+#include "messages/Msg.h"
 #include <cassert>
 #include <utility>
 
@@ -9,7 +10,7 @@ TokenSeq::TokenSeq(std::string fn) : filename_(fn)
     if (!file_->is_open())
         Message(MsgType::fatal, MsgId::filenonexist);
 
-    lexer_ = std::make_unique<Lexer>(file_.get(), filename_, this);
+    lexer_ = std::make_unique<Lexer>(file_.get(), &filename_, this);
 }
 
 TokenSeq::TokenSeq(TokenSeq&& other) noexcept :
@@ -20,7 +21,6 @@ TokenSeq::TokenSeq(TokenSeq&& other) noexcept :
     tokList_(std::move(other.tokList_)),
     begin_(other.begin_),
     exhausted_(other.exhausted_),
-    checktype_(std::move(other.checktype_)),
     exceed_end_(other.exceed_end_)
 {
     if (lexer_)
@@ -38,7 +38,6 @@ TokenSeq& TokenSeq::operator=(TokenSeq&& other) noexcept
         tokList_ = std::move(other.tokList_);
         begin_ = other.begin_;
         exhausted_ = other.exhausted_;
-        checktype_ = std::move(other.checktype_);
         exceed_end_ = other.exceed_end_;
         if (lexer_)
             lexer_->seq_ = this;
@@ -131,24 +130,4 @@ void TokenSeq::DiscardBefore(std::size_t pos)
 
     tokList_.erase(tokList_.begin(), tokList_.begin() + pos);
     begin_ -= pos;
-}
-
-void TokenSeq::EnterScope()
-{
-    checktype_.EnterScope();
-}
-
-void TokenSeq::LeaveScope()
-{
-    checktype_.LeaveScope();
-}
-
-void TokenSeq::AddIdentifier(const std::string& name, int type)
-{
-    checktype_.AddIdentifier(name, type);
-}
-
-int TokenSeq::LookupIdentifier(const std::string& name) const
-{
-    return checktype_(name);
 }

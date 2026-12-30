@@ -492,8 +492,6 @@ Token* Lexer::ScanIdentifier()
             tag = Token::ATTRIBUTE;
         else if (lexeme_ == "__Ginkgo_va_arg")
             tag = Token::GKVAARG;
-        else if (seq_ != nullptr)
-            tag = seq_->LookupIdentifier(lexeme_);
         else
             tag = Token::IDENTIFIER;
     }

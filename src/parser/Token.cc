@@ -179,8 +179,6 @@ const std::unordered_map<int, const char*> Token::taglexmap_{
     { Token::F_CONSTANT, "(floating constant)" },
     { Token::LITERAL, "(string literal)" },
     { Token::FUNC_NAME, "__func__" },
-    { Token::TYPEDEF_NAME, "(typedef name)" },
-    { Token::ENUMERATION_CONSTANT, "(enumeration constant)" },
     { Token::GKVAARG, "__Ginkgo_va_arg" },
     { Token::INVALID, "(invalid token)" },
 };
