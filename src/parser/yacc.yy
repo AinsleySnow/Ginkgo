@@ -20,7 +20,7 @@ int yylex(yy::parser::value_type* yylval, CheckType& checktype);
 #include "ast/Expression.h"
 #include "ast/Statement.h"
 #include "ast/Tag.h"
-#include "messages/Error.h"
+#include "messages/Msg.h"
 
 
 class CheckType
@@ -317,7 +317,7 @@ unary_expression
     {
         if (!$2->IsLVal())
         {
-            Error(ErrorId::needlval);
+            Message(ErrorId::needlval);
             YYERROR;
         }
         $$ = std::make_unique<UnaryExpr>($1, std::move($2));
@@ -326,7 +326,7 @@ unary_expression
     {
         if (!$2->IsLVal())
         {
-            Error(ErrorId::needlval);
+            Message(ErrorId::needlval);
             YYERROR;
         }
         $$ = std::make_unique<UnaryExpr>($1, std::move($2));

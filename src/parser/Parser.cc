@@ -2262,7 +2262,7 @@ void Parser::ParseArrayInitializer(Declaration* decl,
 
             if (idx < 0 || (type->Complete() && idx >= type->Len()))
             {
-                Message(*ts_.Peek(), MsgType::error, MsgId::excessarrayelements);
+                Message(*ts_.Peek(), MsgType::error, MsgId::excessarrayele);
             }
         }
 
@@ -2293,7 +2293,7 @@ void Parser::ParseArrayInitializer(Declaration* decl,
         ts_.Try(',');
         if (!ts_.Try('}'))
         {
-            Message(*ts_.Peek(), MsgType::error, MsgId::excessarrayelements);
+            Message(*ts_.Peek(), MsgType::error, MsgId::excessarrayele);
         }
     }
 }
@@ -2410,19 +2410,36 @@ void Parser::ParseStructInitializer(Declaration* decl,
  * Statements
  */
 
-Stmt* Parser::ParseStmt()
+static bool IsDeclarationStart(const Token* tok, TokenSeq& ts)
 {
+    if (tok->IsDecl() || tok->tag_ == Token::TYPEDEF_NAME)
+        return true;
+
+    return tok->tag_ == '[' && ts.Peek2()->tag_ == '[';
+}
+
+StmtPtr Parser::ParseStmt()
+{
+    if (ts_.Empty())
+    {
+        Message(*ts_.Peek(), MsgType::error, MsgId::prematureendofinput);
+        return std::make_unique<ExprStmt>(nullptr);
+    }
+
     auto tok = ts_.Next();
-    if (tok->IsEOF())
-        Message(*tok, MsgType::error, MsgId::prematureendofinput);
+
+    if (tok->IsIdentifierName() && ts_.Test(':'))
+    {
+        auto label = ParseLabelStmt(tok);
+        auto stmt = ParseStmt();
+        static_cast<LabelStmt*>(label.get())->AddStatement(std::move(stmt));
+        return label;
+    }
 
     switch (tok->tag_)
     {
-        // GNU extension: statement attributes
-    case Token::ATTRIBUTE:
-        TryAttributeSpecList();
     case ';':
-        return EmptyStmt::New();
+        return std::make_unique<ExprStmt>(nullptr);
     case '{':
         return ParseCompoundStmt();
     case Token::IF:
@@ -2444,450 +2461,225 @@ Stmt* Parser::ParseStmt()
     case Token::RETURN:
         return ParseReturnStmt();
     case Token::CASE:
-        return ParseCaseStmt();
-    case Token::DEFAULT:
-        return ParseDefaultStmt();
-    }
-
-    if (tok->IsIdentifier() && ts_.Try(':'))
     {
-        // GNU extension: label attributes
-        TryAttributeSpecList();
-        return ParseLabelStmt(tok);
+        auto label = ParseCaseStmt();
+        auto stmt = ParseStmt();
+        static_cast<CaseStmt*>(label.get())->AddStatement(std::move(stmt));
+        return label;
+    }
+    case Token::DEFAULT:
+    {
+        auto label = ParseDefaultStmt();
+        auto stmt = ParseStmt();
+        static_cast<CaseStmt*>(label.get())->AddStatement(std::move(stmt));
+        return label;
+    }
     }
 
     ts_.PutBack();
     auto expr = ParseExpr();
     ts_.Expect(';');
 
-    return expr;
+    return std::make_unique<ExprStmt>(std::move(expr));
 }
 
-CompoundStmt* Parser::ParseCompoundStmt(FuncType* funcType)
+StmtPtr Parser::ParseCompoundStmt(FuncType* funcType)
 {
-    EnterBlock(funcType);
-
-    std::list<Stmt*> stmts;
+    ts_.EnterScope();
+    auto compound = std::make_unique<CompoundStmt>();
 
     while (!ts_.Try('}'))
     {
-        if (ts_.Peek()->IsEOF())
+        if (ts_.Empty())
         {
             Message(*ts_.Peek(), MsgType::error, MsgId::prematureendofinput);
+            break;
         }
 
-        if (ts_.Test('#'))
+        auto tok = ts_.Peek();
+
+        if (tok->tag_ == '#')
         {
             ParsePreprocessInstruction();
+            compound->Append(std::make_unique<ExprStmt>(nullptr));
             continue;
         }
 
-        if (IsType(ts_.Peek()) ||
-            (ts_.Test('[') && ts_.Peek2()->tag_ == '['))
+        if (tok->tag_ == Token::CASE)
         {
-            stmts.push_back(ParseDecl());
+            ts_.Next();
+            compound->Append(ParseCaseStmt());
+            continue;
         }
-        else
+
+        if (tok->tag_ == Token::DEFAULT)
         {
-            stmts.push_back(ParseStmt());
+            ts_.Next();
+            compound->Append(ParseDefaultStmt());
+            continue;
         }
+
+        if (tok->IsIdentifierName() && ts_.Peek2()->tag_ == ':')
+        {
+            auto label = ts_.Next();
+            compound->Append(ParseLabelStmt(label));
+            continue;
+        }
+
+        if (IsDeclarationStart(tok, ts_))
+        {
+            compound->Append(ParseDecl());
+            continue;
+        }
+
+        compound->Append(ParseStmt());
     }
 
-    auto scope = curScope_;
-    ExitBlock();
-
-    return CompoundStmt::New(stmts, scope);
+    ts_.LeaveScope();
+    return compound;
 }
 
-IfStmt* Parser::ParseIfStmt()
+StmtPtr Parser::ParseIfStmt()
 {
     ts_.Expect('(');
-    auto tok = ts_.Peek();
     auto cond = ParseExpr();
-    if (!cond->Type()->IsScalar())
-    {
-        Message(*tok, MsgType::error, MsgId::expectscalar);
-    }
     ts_.Expect(')');
 
     auto then = ParseStmt();
-    Stmt* els = nullptr;
     if (ts_.Try(Token::ELSE))
-        els = ParseStmt();
-
-    return IfStmt::New(cond, then, els);
-}
-
-/*
- * for 循环结构：
- *      for (declaration; expression1; expression2) statement
- * 展开后的结构：
- *		declaration
- * cond: if (expression1) then empty
- *		else goto end
- *		statement
- * step: expression2
- *		goto cond
- * next:
- */
-
-#define ENTER_LOOP_BODY(breakDest, continueDest)       \
-    {                                                  \
-        LabelStmt *breakDestBackup = breakDest_;       \
-        LabelStmt *continueDestBackup = continueDest_; \
-        breakDest_ = breakDest;                        \
-        continueDest_ = continueDest;
-
-#define EXIT_LOOP_BODY()                \
-    breakDest_ = breakDestBackup;       \
-    continueDest_ = continueDestBackup; \
+    {
+        auto els = ParseStmt();
+        return std::make_unique<IfStmt>(
+            std::move(cond), std::move(then), std::move(els));
     }
 
-CompoundStmt* Parser::ParseForStmt()
+    return std::make_unique<IfStmt>(
+        std::move(cond), std::move(then));
+}
+
+StmtPtr Parser::ParseForStmt()
 {
-    EnterBlock();
+    ts_.EnterScope();
     ts_.Expect('(');
 
-    std::list<Stmt*> stmts;
+    StmtPtr decl;
+    ExprPtr init;
 
-    if (IsType(ts_.Peek()) ||
-        (ts_.Test('[') && ts_.Peek2()->tag_ == '['))
+    if (IsDeclarationStart(ts_.Peek(), ts_))
     {
-        stmts.push_back(ParseDecl());
+        decl = ParseDecl();
     }
     else if (!ts_.Try(';'))
     {
-        stmts.push_back(ParseExpr());
+        init = ParseExpr();
         ts_.Expect(';');
     }
 
-    Expr* condExpr = nullptr;
+    ExprPtr cond;
     if (!ts_.Try(';'))
     {
-        condExpr = ParseExpr();
+        cond = ParseExpr();
         ts_.Expect(';');
     }
 
-    Expr* stepExpr = nullptr;
+    ExprPtr inc;
     if (!ts_.Try(')'))
     {
-        stepExpr = ParseExpr();
+        inc = ParseExpr();
         ts_.Expect(')');
     }
 
-    auto condLabel = LabelStmt::New();
-    auto stepLabel = LabelStmt::New();
-    auto endLabel = LabelStmt::New();
-    stmts.push_back(condLabel);
-    if (condExpr)
+    auto body = ParseStmt();
+    ts_.LeaveScope();
+
+    if (decl)
     {
-        auto gotoEndStmt = JumpStmt::New(endLabel);
-        auto ifStmt = IfStmt::New(condExpr, EmptyStmt::New(), gotoEndStmt);
-        stmts.push_back(ifStmt);
+        return std::make_unique<ForStmt>(
+            std::move(decl), std::move(cond), std::move(inc), std::move(body));
     }
-
-    // 我们需要给break和continue语句提供相应的标号，不然不知往哪里跳
-    Stmt* bodyStmt;
-    ENTER_LOOP_BODY(endLabel, stepLabel);
-    bodyStmt = ParseStmt();
-    // 因为for的嵌套结构，在这里需要回复break和continue的目标标号
-    EXIT_LOOP_BODY()
-
-        stmts.push_back(bodyStmt);
-    stmts.push_back(stepLabel);
-    if (stepExpr)
-        stmts.push_back(stepExpr);
-    else
-        stmts.push_back(EmptyStmt::New());
-    stmts.push_back(JumpStmt::New(condLabel));
-    stmts.push_back(endLabel);
-
-    auto scope = curScope_;
-    ExitBlock();
-
-    return CompoundStmt::New(stmts, scope);
+    return std::make_unique<ForStmt>(
+        std::move(init), std::move(cond), std::move(inc), std::move(body));
 }
 
-/*
- * while 循环结构：
- * while (expression) statement
- * 展开后的结构：
- * cond: if (expression) then empty
- *		else goto end
- *		statement
- *		goto cond
- * end:
- */
-CompoundStmt* Parser::ParseWhileStmt()
+StmtPtr Parser::ParseWhileStmt()
 {
-    std::list<Stmt*> stmts;
     ts_.Expect('(');
-    auto tok = ts_.Peek();
-    auto condExpr = ParseExpr();
+    auto cond = ParseExpr();
     ts_.Expect(')');
-
-    if (!condExpr->Type()->IsScalar())
-    {
-        Message(*tok, MsgType::error, MsgId::scalarexpressionexpected);
-    }
-
-    auto condLabel = LabelStmt::New();
-    auto endLabel = LabelStmt::New();
-    auto gotoEndStmt = JumpStmt::New(endLabel);
-    auto ifStmt = IfStmt::New(condExpr, EmptyStmt::New(), gotoEndStmt);
-    stmts.push_back(condLabel);
-    stmts.push_back(ifStmt);
-
-    Stmt* bodyStmt;
-    ENTER_LOOP_BODY(endLabel, condLabel)
-        bodyStmt = ParseStmt();
-    EXIT_LOOP_BODY()
-
-        stmts.push_back(bodyStmt);
-    stmts.push_back(JumpStmt::New(condLabel));
-    stmts.push_back(endLabel);
-
-    return CompoundStmt::New(stmts);
+    auto body = ParseStmt();
+    return std::make_unique<WhileStmt>(
+        std::move(cond), std::move(body));
 }
 
-/*
- * do-while 循环结构：
- *      do statement while (expression)
- * 展开后的结构：
- * begin: statement
- * cond: if (expression) then goto begin
- *		 else goto end
- * end:
- */
-CompoundStmt* Parser::ParseDoStmt()
+StmtPtr Parser::ParseDoStmt()
 {
-    auto beginLabel = LabelStmt::New();
-    auto condLabel = LabelStmt::New();
-    auto endLabel = LabelStmt::New();
-
-    Stmt* bodyStmt;
-    ENTER_LOOP_BODY(endLabel, beginLabel)
-        bodyStmt = ParseStmt();
-    EXIT_LOOP_BODY()
-
-        ts_.Expect(Token::WHILE);
+    auto body = ParseStmt();
+    ts_.Expect(Token::WHILE);
     ts_.Expect('(');
-    auto condExpr = ParseExpr();
+    auto cond = ParseExpr();
     ts_.Expect(')');
     ts_.Expect(';');
-
-    auto gotoBeginStmt = JumpStmt::New(beginLabel);
-    auto gotoEndStmt = JumpStmt::New(endLabel);
-    auto ifStmt = IfStmt::New(condExpr, gotoBeginStmt, gotoEndStmt);
-
-    std::list<Stmt*> stmts;
-    stmts.push_back(beginLabel);
-    stmts.push_back(bodyStmt);
-    stmts.push_back(condLabel);
-    stmts.push_back(ifStmt);
-    stmts.push_back(endLabel);
-
-    return CompoundStmt::New(stmts);
+    return std::make_unique<DoWhileStmt>(
+        std::move(cond), std::move(body));
 }
 
-#undef ENTER_LOOP_BODY
-#undef EXIT_LOOP_BODY
-
-#define ENTER_SWITCH_BODY(breakDest, caseLabels)       \
-    {                                                  \
-        CaseLabelList *caseLabelsBackup = caseLabels_; \
-        LabelStmt *defaultLabelBackup = defaultLabel_; \
-        LabelStmt *breakDestBackup = breakDest_;       \
-        breakDest_ = breakDest;                        \
-        caseLabels_ = &caseLabels;                     \
-        defaultLabel_ = nullptr;
-
-#define EXIT_SWITCH_BODY()              \
-    caseLabels_ = caseLabelsBackup;     \
-    breakDest_ = breakDestBackup;       \
-    defaultLabel_ = defaultLabelBackup; \
-    }
-
-/*
- * switch
- *  jump stmt (skip case labels)
- *  case labels
- *  jump stmts
- *  default jump stmt
- */
-CompoundStmt* Parser::ParseSwitchStmt()
+StmtPtr Parser::ParseSwitchStmt()
 {
-    std::list<Stmt*> stmts;
     ts_.Expect('(');
-    auto tok = ts_.Peek();
     auto expr = ParseExpr();
     ts_.Expect(')');
 
-    if (!expr->Type()->IsInteger())
-    {
-        Message(*tok, MsgType::error, MsgId::switchnotinteger);
-    }
-
-    auto testLabel = LabelStmt::New();
-    auto endLabel = LabelStmt::New();
-    auto t = TempVar::New(expr->Type());
-    auto assign = BinaryOp::New(tok, '=', t, expr);
-    stmts.push_back(assign);
-    stmts.push_back(JumpStmt::New(testLabel));
-
-    CaseLabelList caseLabels;
-    ENTER_SWITCH_BODY(endLabel, caseLabels);
-
-    auto bodyStmt = ParseStmt(); // Fill caseLabels and defaultLabel
-    stmts.push_back(bodyStmt);
-    stmts.push_back(JumpStmt::New(endLabel));
-    stmts.push_back(testLabel);
-
-    for (auto iter = caseLabels.begin();
-        iter != caseLabels.end(); ++iter)
-    {
-        auto cond = BinaryOp::New(tok, Token::EQ, t, iter->first);
-        auto then = JumpStmt::New(iter->second);
-        auto ifStmt = IfStmt::New(cond, then, nullptr);
-        stmts.push_back(ifStmt);
-    }
-    if (defaultLabel_)
-        stmts.push_back(JumpStmt::New(defaultLabel_));
-    EXIT_SWITCH_BODY();
-
-    stmts.push_back(endLabel);
-
-    return CompoundStmt::New(stmts);
+    auto body = ParseStmt();
+    return std::make_unique<SwitchStmt>(
+        std::move(expr), std::move(body));
 }
 
-#undef ENTER_SWITCH_BODY
-#undef EXIT_SWITCH_BODY
-
-CompoundStmt* Parser::ParseCaseStmt()
+StmtPtr Parser::ParseCaseStmt()
 {
-    auto tok = ts_.Peek();
-
-    // Case ranges: Non-standard GNU extension
-    long begin, end;
-    begin = Evaluator<long>().Eval(ParseAssignExpr());
-    if (ts_.Try(Token::ELLIPSIS))
-        end = Evaluator<long>().Eval(ParseAssignExpr());
-    else
-        end = begin;
+    auto expr = ParseConditionalExpr();
     ts_.Expect(':');
-
-    auto labelStmt = LabelStmt::New();
-    for (auto val = begin; val <= end; ++val)
-    {
-        if (val > INT_MAX)
-            Message(*tok, MsgType::error, MsgId::caserangeexceedint);
-        auto cons = Constant::New(tok, T_INT, val);
-        caseLabels_->push_back(std::make_pair(cons, labelStmt));
-    }
-
-    std::list<Stmt*> stmts;
-    stmts.push_back(labelStmt);
-    stmts.push_back(ParseStmt());
-
-    return CompoundStmt::New(stmts);
+    return std::make_unique<CaseStmt>(std::move(expr));
 }
 
-CompoundStmt* Parser::ParseDefaultStmt()
+StmtPtr Parser::ParseDefaultStmt()
 {
-    auto tok = ts_.Peek();
     ts_.Expect(':');
-    if (defaultLabel_)
-    { // There is a 'default' stmt
-        Message(*tok, MsgType::error, MsgId::multipledefaults);
-    }
-    auto labelStmt = LabelStmt::New();
-    defaultLabel_ = labelStmt;
-
-    std::list<Stmt*> stmts;
-    stmts.push_back(labelStmt);
-    stmts.push_back(ParseStmt());
-
-    return CompoundStmt::New(stmts);
+    return std::make_unique<CaseStmt>(nullptr);
 }
 
-JumpStmt* Parser::ParseContinueStmt()
+StmtPtr Parser::ParseContinueStmt()
 {
-    auto tok = ts_.Peek();
     ts_.Expect(';');
-    if (continueDest_ == nullptr)
-    {
-        Message(*tok, MsgType::error, MsgId::continueonlyloop);
-    }
-
-    return JumpStmt::New(continueDest_);
+    return std::make_unique<ContinueStmt>();
 }
 
-JumpStmt* Parser::ParseBreakStmt()
+StmtPtr Parser::ParseBreakStmt()
 {
-    auto tok = ts_.Peek();
     ts_.Expect(';');
-    if (breakDest_ == nullptr)
-    {
-        Message(*tok, MsgType::error, MsgId::breakonlyswitchorloop);
-    }
-
-    return JumpStmt::New(breakDest_);
+    return std::make_unique<BreakStmt>();
 }
 
-ReturnStmt* Parser::ParseReturnStmt()
+StmtPtr Parser::ParseReturnStmt()
 {
-    Expr* expr;
-
     if (ts_.Try(';'))
-    {
-        expr = nullptr;
-    }
-    else
-    {
-        expr = ParseExpr();
-        ts_.Expect(';');
+        return std::make_unique<RetStmt>();
 
-        auto retType = curFunc_->FuncType()->Derived();
-        expr = Expr::MayCast(expr, retType);
-    }
-
-    return ReturnStmt::New(expr);
-}
-
-JumpStmt* Parser::ParseGotoStmt()
-{
-    auto label = ts_.Peek();
-    ts_.Expect(Token::IDENTIFIER);
+    auto expr = ParseExpr();
     ts_.Expect(';');
-
-    auto labelStmt = FindLabel(label->str_);
-    if (labelStmt)
-    {
-        return JumpStmt::New(labelStmt);
-    }
-
-    auto unresolvedJump = JumpStmt::New(nullptr);
-    unresolvedJumps_.push_back(std::make_pair(label, unresolvedJump));
-
-    return unresolvedJump;
+    return std::make_unique<RetStmt>(std::move(expr));
 }
 
-CompoundStmt* Parser::ParseLabelStmt(const Token* label)
+StmtPtr Parser::ParseGotoStmt()
 {
-    const auto& labelStr = label->str_;
-    auto stmt = ParseStmt();
-    if (nullptr != FindLabel(labelStr))
-    {
-        Message(*label, MsgType::error, MsgId::redefinitionlabel, labelStr.c_str());
-    }
+    auto label = ts_.Next();
+    ts_.Expect(';');
+    return std::make_unique<GotoStmt>(label->str_);
+}
 
-    auto labelStmt = LabelStmt::New();
-    AddLabel(labelStr, labelStmt);
-    std::list<Stmt*> stmts;
-    stmts.push_back(labelStmt);
-    stmts.push_back(stmt);
-
-    return CompoundStmt::New(stmts);
+StmtPtr Parser::ParseLabelStmt(const Token* label)
+{
+    ts_.Expect(':');
+    return std::make_unique<LabelStmt>(label->str_);
 }
 
 bool Parser::IsBuiltin(const std::string& name)

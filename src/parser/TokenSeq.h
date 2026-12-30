@@ -56,7 +56,7 @@ private:
 class TokenSeq : public Pool<Token>
 {
 public:
-    explicit TokenSeq(std::string filename);
+    TokenSeq(std::string filename);
 
     TokenSeq(const TokenSeq&) = delete;
     TokenSeq& operator=(const TokenSeq&) = delete;

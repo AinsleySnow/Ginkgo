@@ -16,24 +16,18 @@
 
 using TokenTypePair = std::pair<const Token*, QualType>;
 using ExprPtr = std::unique_ptr<Expr>;
+using StmtPtr = std::unique_ptr<Statement>;
 
 class Parser
 {
 public:
-    explicit Parser(const TokenSeq& ts)
-        : unit_(TranslationUnit::New()),
-        ts_(ts),
-        externalSymbols_(new Scope(nullptr, S_BLOCK)),
-        errTok_(nullptr),
-        curScope_(new Scope(nullptr, S_FILE)),
-        curFunc_(nullptr),
-        breakDest_(nullptr),
-        continueDest_(nullptr),
-        caseLabels_(nullptr),
-        defaultLabel_(nullptr)
-    {
-        ts_.SetParser(this);
-    }
+    Parser(TokenSeq& ts) : ts_(ts) {}
+    void Parse();
+
+private:
+    void ParseTranslationUnit();
+    void ParsePreprocessInstruction();
+    FuncDef* ParseFuncDef(Identifier* ident);
 
     ExprPtr ParseConstant(const Token* tok);
     ExprPtr ParseFloat(const Token* tok);
@@ -42,11 +36,6 @@ public:
     ExprPtr ConcatLiterals(const Token* tok);
     ExprPtr ParseGeneric();
     ExprPtr ParseGKVaArgExpr();
-
-    void Parse();
-    void ParseTranslationUnit();
-    void ParsePreprocessInstruction();
-    FuncDef* ParseFuncDef(Identifier* ident);
 
     // Expressions
     ExprPtr ParseExpr();
@@ -83,7 +72,7 @@ public:
     ExprPtr ParseAssignExpr();
 
     // Declarations
-    CompoundStmt* ParseDecl();
+    StmtPtr ParseDecl();
     void ParseStaticAssert();
     QualType ParseDeclSpec(int* storageSpec, int* funcSpec, int* alignSpec);
     QualType ParseSpecQual();
@@ -136,119 +125,40 @@ public:
     Declaration* ParseInitDeclaratorSub(Object* obj);
 
     // Statements
-    Stmt* ParseStmt();
-    CompoundStmt* ParseCompoundStmt(FuncType* funcType = nullptr);
-    IfStmt* ParseIfStmt();
-    CompoundStmt* ParseSwitchStmt();
-    CompoundStmt* ParseWhileStmt();
-    CompoundStmt* ParseDoStmt();
-    CompoundStmt* ParseForStmt();
-    JumpStmt* ParseGotoStmt();
-    JumpStmt* ParseContinueStmt();
-    JumpStmt* ParseBreakStmt();
-    ReturnStmt* ParseReturnStmt();
-    CompoundStmt* ParseLabelStmt(const Token* label);
-    CompoundStmt* ParseCaseStmt();
-    CompoundStmt* ParseDefaultStmt();
+    StmtPtr ParseStmt();
+    StmtPtr ParseCompoundStmt(FuncType* funcType = nullptr);
+    StmtPtr ParseIfStmt();
+    StmtPtr ParseSwitchStmt();
+    StmtPtr ParseWhileStmt();
+    StmtPtr ParseDoStmt();
+    StmtPtr ParseForStmt();
+    StmtPtr ParseGotoStmt();
+    StmtPtr ParseContinueStmt();
+    StmtPtr ParseBreakStmt();
+    StmtPtr ParseReturnStmt();
+    StmtPtr ParseLabelStmt(const Token* label);
+    StmtPtr ParseCaseStmt();
+    StmtPtr ParseDefaultStmt();
+
     Identifier* ProcessDeclarator(const Token* tok,
         QualType type,
         int storageSpec,
         int funcSpec,
         int align);
+
     // GNU extensions
     void TryAttributeSpecList();
     void ParseAttributeSpec();
     void ParseAttribute();
     void ParseAttributeSpecifierSequence();
+
     // Parses leading C23 attributes; returns true when they form a
     // standalone attribute declaration, i.e. the trailing ';' is consumed.
     // Otherwise the following declaration is left to the caller.
     bool ParseAttributeDeclaration();
-    bool IsTypeName(const Token* tok) const
-    {
-        if (tok->IsTypeSpecQual())
-            return true;
-
-        if (tok->IsIdentifier())
-        {
-            auto ident = curScope_->Find(tok);
-            if (ident && ident->ToTypeName())
-                return true;
-        }
-        return false;
-    }
-    bool IsType(const Token* tok) const
-    {
-        if (tok->IsDecl())
-            return true;
-
-        if (tok->IsIdentifier())
-        {
-            auto ident = curScope_->Find(tok);
-            return (ident && ident->ToTypeName());
-        }
-
-        return false;
-    }
-    void EnsureInteger(ExprPtr expr)
-    {
-        if (!expr->Type()->IsInteger())
-        {
-            Message(expr, "expect integer expression");
-        }
-    }
-
-    void EnterBlock(FuncType* funcType = nullptr);
-    void ExitBlock() { curScope_ = curScope_->Parent(); }
-    void EnterProto() { curScope_ = new Scope(curScope_, S_PROTO); }
-    void ExitProto() { curScope_ = curScope_->Parent(); }
-    FuncDef* EnterFunc(Identifier* ident);
-    void ExitFunc();
-
-    LabelStmt* FindLabel(const std::string& label)
-    {
-        auto ret = curLabels_.find(label);
-        if (curLabels_.end() == ret)
-            return nullptr;
-        return ret->second;
-    }
-    void AddLabel(const std::string& label, LabelStmt* labelStmt)
-    {
-        assert(nullptr == FindLabel(label));
-        curLabels_[label] = labelStmt;
-    }
-    TranslationUnit* Unit() { return unit_; }
-    FuncDef* CurFunc() { return curFunc_; }
-    const TokenSeq& ts() const { return ts_; }
 
 private:
-    static bool IsBuiltin(FuncType* type);
-    static bool IsBuiltin(const std::string& name);
-    static Identifier* GetBuiltin(const Token* tok);
-    static void DefineBuiltins();
-
-    static FuncType* vaStartType_;
-    static FuncType* vaArgType_;
-
-    // The root of the AST
-    TranslationUnit* unit_;
-
-    TokenSeq ts_;
-
-    // It is not the real scope,
-    // It contains all external symbols(resolved and not resolved)
-    Scope* externalSymbols_;
-
-    const Token* errTok_;
-    Scope* curScope_;
-    FuncDef* curFunc_;
-    LabelMap curLabels_;
-    LabelJumpList unresolvedJumps_;
-
-    LabelStmt* breakDest_;
-    LabelStmt* continueDest_;
-    CaseLabelList* caseLabels_;
-    LabelStmt* defaultLabel_;
+    TokenSeq& ts_;
 };
 
 #endif
