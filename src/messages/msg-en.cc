@@ -88,4 +88,5 @@ const char* messages[]
     "'continue' is allowed only in loop",
     "'break' is allowed only in switch/loop",
     "redefinition of label '%s'",
+    "expected '%s', but got '%s'",
 };

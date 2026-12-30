@@ -88,4 +88,5 @@ const char* messages[]
     "'continue' 只能出现在循环中",
     "'break' 只能出现在 switch 或循环中",
     "标签 '%s' 的重定义",
+    "需要 '%s'，但得到了 '%s'",
 };
