@@ -5,7 +5,6 @@
 #include "ast/Expression.h"
 #include "ast/Statement.h"
 #include "IR/IROperand.h"
-#include "messages/Error.h"
 #include <algorithm>
 #include <cctype>
 #include <fmt/format.h>
@@ -1816,8 +1815,8 @@ void IRGen::VisitSwitchStmt(SwitchStmt* stmt)
 void IRGen::VisitTransUnit(TransUnit* tu)
 {
     scopestack_.PushNewScope(Scope::ScopeType::file);
-    for (auto& decl : tu->declist_)
-        decl->Accept(this);
+    for (auto& stmt : tu->stmtlist_)
+        stmt->Accept(this);
     scopestack_.PopScope();
 }
 

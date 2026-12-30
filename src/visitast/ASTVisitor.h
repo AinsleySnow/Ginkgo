@@ -39,6 +39,7 @@ class ForStmt;
 class GotoStmt;
 class IfStmt;
 class LabelStmt;
+class PreprocessStmt;
 class RetStmt;
 class SwitchStmt;
 class TransUnit;
@@ -87,6 +88,7 @@ public:
     virtual void VisitGotoStmt(GotoStmt*) {}
     virtual void VisitIfStmt(IfStmt*) {}
     virtual void VisitLabelStmt(LabelStmt*) {}
+    virtual void VisitPreprocessStmt(PreprocessStmt*) {}
     virtual void VisitRetStmt(RetStmt*) {}
     virtual void VisitSwitchStmt(SwitchStmt*) {}
     virtual void VisitTransUnit(TransUnit*) {}
