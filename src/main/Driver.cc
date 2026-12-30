@@ -5,20 +5,16 @@
 #include "pass/LoopAnalyze.h"
 #include "pass/Pipeline.h"
 #include "pass/SimpleAlloc.h"
-#include "parser/yacc.hh"
+#include "parser/Parser.h"
 #include "visitast/CodeChk.h"
 #include "visitast/IRGen.h"
 #include "visitir/CodeGen.h"
-#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fmt/format.h>
 #include <fstream>
 #include <random>
 #include <iostream>
-
-extern FILE* yyin;
-
 
 static std::string StripExtension(const std::string& name)
 {
@@ -51,6 +47,8 @@ Driver::Driver(const char* e)
         includepath_ = path + "../../include";
     }
 }
+
+Driver::~Driver() = default;
 
 
 std::string Driver::GetRandom() const
@@ -100,21 +98,20 @@ std::string Driver::Preprocess(const std::string& input)
 
 void Driver::Parse(const std::string& name)
 {
-    yyin = fopen(name.c_str(), "r");
-    yy::parser parser(transunit_, CheckType());
-    // parser.set_debug_level(1);
-    parser.parse();
+    tokenseq_ = std::make_unique<TokenSeq>(name);
+    Parser parser(*tokenseq_);
+    transunit_ = parser.Parse();
 }
 
 const auto& Driver::GetAST()
 {
-    return transunit_;
+    return *transunit_;
 }
 
 bool Driver::CheckAST()
 {
     CodeChk codechk = CodeChk();
-    codechk.VisitTransUnit(&transunit_);
+    codechk.VisitTransUnit(transunit_.get());
     return true;
 }
 
@@ -123,7 +120,7 @@ void Driver::GenerateIR()
     if (!CheckAST())
         return;
     IRGen irgen = IRGen(inputname_);
-    irgen.VisitTransUnit(&transunit_);
+    irgen.VisitTransUnit(transunit_.get());
     module_ = std::move(irgen.GetModule());
 }
 

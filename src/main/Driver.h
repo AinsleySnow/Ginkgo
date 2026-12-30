@@ -8,6 +8,7 @@
 #include <vector>
 
 class Pipeline;
+class TokenSeq;
 
 
 enum class OutputType
@@ -21,6 +22,7 @@ class Driver
 {
 public:
     Driver(const char* e);
+    ~Driver();
 
     void AddIncludeDir(const std::string& d) { extrainclude_ += "-I" + d + ' '; }
     void SetOutputType(OutputType ty) { outputype_ = ty; }
@@ -71,7 +73,8 @@ private:
     std::vector<int> modpassprint_{};
     std::vector<int> funcpassprint_{};
 
-    TransUnit transunit_{};
+    std::unique_ptr<TokenSeq> tokenseq_{};
+    std::unique_ptr<TransUnit> transunit_{};
     std::unique_ptr<Module> module_{};
 };
 
