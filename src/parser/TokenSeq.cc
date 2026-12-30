@@ -118,7 +118,7 @@ const Token* TokenSeq::Expect(int expect)
         if (lexeme == nullptr)
             lexeme = "(unknown token)";
 
-        Message(*tok, MsgType::error, MsgId::expectedtoken,
+        Message(*tok, MsgType::error, MsgId::exptoken,
             lexeme, tok->str_.c_str());
     }
     return tok;

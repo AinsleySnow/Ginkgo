@@ -69,6 +69,11 @@ void LabelStmt::Accept(ASTVisitor* v)
     v->VisitLabelStmt(this);
 }
 
+void PreprocessStmt::Accept(ASTVisitor* v)
+{
+    v->VisitPreprocessStmt(this);
+}
+
 void RetStmt::Accept(ASTVisitor* v)
 {
     v->VisitRetStmt(this);
@@ -86,7 +91,14 @@ void TransUnit::Accept(ASTVisitor* v)
 
 void TransUnit::AddDecl(std::unique_ptr<DeclStmt> decl)
 {
-    declist_.push_back(std::move(decl));
+    if (decl)
+        stmtlist_.push_back(std::move(decl));
+}
+
+void TransUnit::AddStmt(std::unique_ptr<Statement> stmt)
+{
+    if (stmt)
+        stmtlist_.push_back(std::move(stmt));
 }
 
 void WhileStmt::Accept(ASTVisitor* v)

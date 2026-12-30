@@ -9,6 +9,7 @@ class ASTVisitor;
 
 #include "ast/Expr.h"
 #include "ast/Declaration.h"
+#include "parser/Token.h"
 #include <list>
 #include <memory>
 #include <string>
@@ -70,6 +71,7 @@ public:
 
 private:
     friend class IRGen;
+    friend class CodeChk;
     std::vector<std::unique_ptr<Statement>> stmtlist_{};
 };
 
@@ -192,6 +194,19 @@ private:
 };
 
 
+class PreprocessStmt : public Statement
+{
+public:
+    explicit PreprocessStmt(const SrcLoc& loc) : loc_(loc) {}
+    void Accept(ASTVisitor* v) override;
+
+    const SrcLoc& Loc() const { return loc_; }
+
+private:
+    SrcLoc loc_{};
+};
+
+
 class RetStmt : public Statement
 {
 public:
@@ -220,15 +235,17 @@ private:
 };
 
 
-class TransUnit : public Statement
+class TransUnit
 {
 public:
     void AddDecl(std::unique_ptr<DeclStmt>);
+    void AddStmt(std::unique_ptr<Statement>);
     void Accept(ASTVisitor*);
 
 private:
     friend class IRGen;
-    std::vector<std::unique_ptr<DeclStmt>> declist_{};
+    friend class CodeChk;
+    std::vector<std::unique_ptr<Statement>> stmtlist_{};
 };
 
 

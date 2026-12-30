@@ -1,10 +1,8 @@
 #include "ast/CType.h"
 #include "ast/Expression.h"
 #include "IR/IROperand.h"
-#include "messages/Error.h"
 #include "visitast/ASTVisitor.h"
 #include <algorithm>
-#include <climits>
 #include <cfloat>
 #include <utf8.h>
 

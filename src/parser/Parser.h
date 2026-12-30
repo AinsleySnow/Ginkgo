@@ -1,12 +1,7 @@
 #ifndef _PARSER_H_
 #define _PARSER_H_
 
-#include <algorithm>
-#include <map>
 #include <memory>
-#include <string>
-#include <set>
-#include <vector>
 
 #include "ast/CType.h"
 #include "ast/Declaration.h"
@@ -14,20 +9,23 @@
 #include "ast/Statement.h"
 #include "parser/TokenSeq.h"
 
-using TokenTypePair = std::pair<const Token*, QualType>;
 using ExprPtr = std::unique_ptr<Expr>;
 using StmtPtr = std::unique_ptr<Statement>;
+using DeclStmtPtr = std::unique_ptr<DeclStmt>;
+using DeclPtr = std::unique_ptr<Declaration>;
+using DeclSpecPtr = std::unique_ptr<DeclSpec>;
+using TransUnitPtr = std::unique_ptr<TransUnit>;
 
 class Parser
 {
 public:
     Parser(TokenSeq& ts) : ts_(ts) {}
-    void Parse();
+    TransUnitPtr Parse();
 
 private:
-    void ParseTranslationUnit();
-    void ParsePreprocessInstruction();
-    FuncDef* ParseFuncDef(Identifier* ident);
+    StmtPtr ParsePreprocessInstruction();
+
+    TransUnitPtr ParseTransUnit();
 
     ExprPtr ParseConstant(const Token* tok);
     ExprPtr ParseFloat(const Token* tok);
@@ -40,8 +38,7 @@ private:
     // Expressions
     ExprPtr ParseExpr();
     ExprPtr ParsePrimaryExpr();
-    QualType TryCompoundLiteral();
-    Object* ParseCompoundLiteral(QualType type);
+    DeclPtr TryCompoundLiteral();
     ExprPtr ParsePostfixExpr();
     ExprPtr ParsePostfixExprTail(ExprPtr primExpr);
     ExprPtr ParseSubScripting(ExprPtr pointer);
@@ -55,7 +52,7 @@ private:
     ExprPtr ParsePrefixIncDec(const Token* tok);
     ExprPtr ParseUnaryOp(Tag op);
 
-    QualType ParseTypeName();
+    DeclPtr ParseTypeName();
     ExprPtr ParseCastExpr();
     ExprPtr ParseMultiplicativeExpr();
     ExprPtr ParseAdditiveExpr();
@@ -72,61 +69,45 @@ private:
     ExprPtr ParseAssignExpr();
 
     // Declarations
-    StmtPtr ParseDecl();
-    void ParseStaticAssert();
-    QualType ParseDeclSpec(int* storageSpec, int* funcSpec, int* alignSpec);
-    QualType ParseSpecQual();
-    int ParseAlignas();
-    QualType ParseTypeofSpecifier();
-    QualType ParseAtomicTypeSpecifier();
-    QualType ParseBitIntSpecifier();
-    int ParseStorageClassSpecifiers();
-    Type* ParseStructUnionSpec(bool isStruct);
-    StructType* ParseStructUnionDecl(StructType* type);
-    void ParseBitField(StructType* structType, const Token* tok, QualType type);
-    Type* ParseEnumSpec();
-    QualType ParseEnumTypeSpecifier();
-    Type* ParseEnumerator(ArithmType* type);
-    int ParseQual();
-    QualType ParsePointer(QualType typePointedTo);
-    TokenTypePair ParseDeclarator(QualType type);
-    QualType ParseArrayFuncDeclarator(const Token* ident, QualType base);
-    int ParseArrayLength();
-    bool ParseParamList(FuncType::ParamList& params);
-    Object* ParseParamDecl();
+    DeclStmtPtr ParseDecl();
+    DeclStmtPtr ParseFuncDef(DeclSpecPtr declspec, DeclPtr declarator);
 
-    QualType ParseAbstractDeclarator(QualType type);
-    Identifier* ParseDirectDeclarator(QualType type,
-        int storageSpec,
-        int funcSpec,
-        int align);
+    void ParseStaticAssert();
+    DeclSpecPtr ParseDeclSpec();
+    DeclSpecPtr ParseSpecQual();
+    DeclSpecPtr ParseDeclSpecifiers(bool specQual);
+    AlignSpec ParseAlignas();
+    std::unique_ptr<TypeofSpec> ParseTypeofSpecifier(Tag tag);
+    std::unique_ptr<TypeSpec> ParseAtomicTypeSpecifier();
+    void ParseBitIntSpecifier();
+    int ParseStorageClassSpecifiers();
+    std::unique_ptr<HeterSpec> ParseStructUnionSpec(Tag tag);
+    HeterFields ParseMemberDeclarationList();
+    DeclPtr ParseMemberDeclaration();
+    std::unique_ptr<HeterList> ParseMemberDeclaratorList();
+    DeclPtr ParseMemberDeclarator();
+    std::unique_ptr<EnumSpec> ParseEnumSpec();
+    DeclSpecPtr ParseEnumTypeSpecifier();
+    std::unique_ptr<EnumConst> ParseEnumerator();
+    std::unique_ptr<EnumList> ParseEnumeratorList();
+    QualType ParseTypeQualifierList();
+    DeclPtr ParsePointer();
+    DeclPtr ParseDeclarator(bool allowName);
+    std::unique_ptr<ArrayDef> ParseArraySuffix();
+    std::unique_ptr<FuncDef> ParseFunctionSuffix();
+    std::unique_ptr<ParamList> ParseParamList();
+    DeclPtr ParseParamDecl();
+    DeclPtr ParseDirectDeclarator(bool allowName);
+
     // Initializer
-    void ParseInitializer(Declaration* decl,
-        QualType type,
-        int offset,
-        bool designated = false,
-        bool forceBrace = false,
-        unsigned char bitFieldBegin = 0,
-        unsigned char bitFieldWidth = 0);
-    void ParseArrayInitializer(Declaration* decl,
-        ArrayType* type,
-        int offset,
-        bool designated);
-    StructType::Iterator ParseStructDesignator(StructType* type,
-        const std::string& name);
-    void ParseStructInitializer(Declaration* decl,
-        StructType* type,
-        int offset,
-        bool designated);
-    bool ParseLiteralInitializer(Declaration* init,
-        ArrayType* type,
-        int offset);
-    Declaration* ParseInitDeclarator(Identifier* ident);
-    Declaration* ParseInitDeclaratorSub(Object* obj);
+    ExprPtr ParseInitializer();
+    void ParseBracedInitializer();
+    std::unique_ptr<InitDecl> ParseInitDeclarator();
+    std::unique_ptr<DeclList> ParseInitDeclaratorList();
 
     // Statements
     StmtPtr ParseStmt();
-    StmtPtr ParseCompoundStmt(FuncType* funcType = nullptr);
+    std::unique_ptr<CompoundStmt> ParseCompoundStmt(FuncType* funcType = nullptr);
     StmtPtr ParseIfStmt();
     StmtPtr ParseSwitchStmt();
     StmtPtr ParseWhileStmt();
@@ -140,22 +121,19 @@ private:
     StmtPtr ParseCaseStmt();
     StmtPtr ParseDefaultStmt();
 
-    Identifier* ProcessDeclarator(const Token* tok,
-        QualType type,
-        int storageSpec,
-        int funcSpec,
-        int align);
-
-    // GNU extensions
-    void TryAttributeSpecList();
-    void ParseAttributeSpec();
-    void ParseAttribute();
+    // C23 attributes
     void ParseAttributeSpecifierSequence();
+    void ParseAttributeSpecifier();
 
     // Parses leading C23 attributes; returns true when they form a
     // standalone attribute declaration, i.e. the trailing ';' is consumed.
     // Otherwise the following declaration is left to the caller.
     bool ParseAttributeDeclaration();
+
+    // GNU extensions
+    void TryAttributeSpecList();
+    void ParseAttributeSpec();
+    void ParseAttribute();
 
 private:
     TokenSeq& ts_;
