@@ -98,6 +98,8 @@ public:
     bool& Inline() { return inline_; }
     bool Noreturn() const { return noreturn_; }
     bool& Noreturn() { return noreturn_; }
+    bool Internal() const { return internal_; }
+    bool& Internal() { return internal_; }
     bool Variadic() const { return functype_->Variadic(); }
 
     auto ReturnValue() const { return returnvalue_; }
@@ -107,7 +109,7 @@ public:
 private:
     const Register* addr_{};
 
-    bool inline_{}, noreturn_{};
+    bool inline_{}, noreturn_{}, internal_{};
 
     const Register* returnvalue_{};
     const FuncType* functype_{};
@@ -132,12 +134,16 @@ public:
     auto& Addr() { return addr_; }
     const auto Addr() const { return addr_; }
 
+    bool Internal() const { return internal_; }
+    bool& Internal() { return internal_; }
+
     void AddExprTree(std::unique_ptr<Node> t) { tree_ = std::move(t); }
     Node* GetExprTree() { return tree_.get(); }
 
 private:
     const IRType* type_{};
     const Register* addr_{};
+    bool internal_{};
     std::unique_ptr<Node> tree_{};
 };
 
