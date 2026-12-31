@@ -54,15 +54,7 @@ void array()
     assert(b[19] == 30);
 }
 
-// Note: It would be hard to correctly parse the code below,
-// because in a bison-generated LALR parser it is difficult to
-// identify whether a 'word' is just an identifier or a typedef
-// name based on the context when both options seem acceptable,
-// while using a GLR parser is somehow too costly.
-// Perhaps I will replace the bison front end with a recursive descent
-// parser, making it easier to parse highly context-related code.
-
-/*void scope()
+void scope()
 {
     typedef int a;
 
@@ -75,7 +67,7 @@ void array()
         assert(a == 30);
     }
 
-    /*enum A : a { A_A, A_B, A_C };
+    enum A : a { A_A, A_B, A_C };
     assert(A_A == 0 && A_B == 1 && A_C == 2);
 
     {
@@ -126,7 +118,7 @@ int typefunc5(int (*a)(a, int b, c))
 int typefunc6(int (*a)(int (*b)(a, b, c), a a, int))
 {
     return a(typefunc2, 1, 2);
-}*/
+}
 
 int main()
 {
@@ -134,8 +126,8 @@ int main()
     common2();
     nesting();
     array();
-    // scope();
-    // assert(typefunc(2) == 8);
+    scope();
+    assert(typefunc(2) == 8);
 
     SUCCESS;
 }
