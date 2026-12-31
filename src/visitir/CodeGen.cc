@@ -1256,7 +1256,8 @@ void CodeGen::VisitGlobalVar(GlobalVar* var)
     {
         auto strsz = std::to_string(size);
         asmfile_.EmitPseudoInstr(".data");
-        asmfile_.EmitPseudoInstr(".globl", { name });
+        if (!var->Internal())
+            asmfile_.EmitPseudoInstr(".globl", { name });
         asmfile_.EmitPseudoInstr(".align", { strsz });
         asmfile_.EmitPseudoInstr(".type", { name, "@object" });
         asmfile_.EmitPseudoInstr(".size", { name, strsz });
@@ -1298,7 +1299,8 @@ void CodeGen::VisitFunction(Function* func)
     auto name = func->Name().substr(1);
 
     asmfile_.EmitPseudoInstr(".text");
-    asmfile_.EmitPseudoInstr(".globl", { name });
+    if (!func->Internal())
+        asmfile_.EmitPseudoInstr(".globl", { name });
     asmfile_.EmitPseudoInstr(".type", { name, "@function" });
     asmfile_.EmitLabel(func->Name().substr(1));
 

@@ -2,7 +2,7 @@
 #include "ast/Declaration.h"
 #include "ast/Expression.h"
 #include "ast/Statement.h"
-#include "messages/Error.h"
+#include "messages/Msg.h"
 #include <memory>
 
 

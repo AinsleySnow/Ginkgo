@@ -5,7 +5,6 @@
 #include "ast/Expression.h"
 #include "ast/Statement.h"
 #include "IR/IROperand.h"
-#include "messages/Error.h"
 #include <algorithm>
 #include <cctype>
 #include <fmt/format.h>
@@ -118,6 +117,7 @@ const Register* IRGen::AllocaObject(
             return reg;
 
         auto var = GlobalVar::CreateGlobalVar(transunit_.get(), regname, ty);
+        var->Internal() = raw->Storage().IsStatic();
         env_.EnterGlobalVar(var);
         var->Addr() = reg;
         return reg;
@@ -155,6 +155,7 @@ Function* IRGen::AllocaFunc(const CFuncType* raw, const std::string& name)
         pfunc = transunit_->AddFunc(irname, functy);
         pfunc->Inline() = raw->Inline();
         pfunc->Noreturn() = raw->Noreturn();
+        pfunc->Internal() = raw->Storage().IsStatic();
         pfunc->Addr() = Register::CreateRegister(
             transunit_.get(), irname,
             PtrType::GetPtrType(transunit_.get(),
@@ -485,8 +486,27 @@ void IRGen::VisitDeclList(DeclList* list)
 
         if (notfunc)
         {
+            // An extern declaration with an initializer is a
+            // definition, so it needs real storage.
+            bool isextern =
+                raw->Storage().IsExtern() && !initdecl->initalizer_;
+
+            // A block-scope extern declaration refers to a visible
+            // file-scope object with internal linkage, if any.
+            if (isextern)
+            {
+                Scope::ScopeType type;
+                auto object = scopestack_.SearchObject(name, &type);
+                if (object && type == Scope::ScopeType::file &&
+                    object->GetCType()->Storage().IsStatic())
+                {
+                    initdecl->base_ = object->Addr();
+                    continue;
+                }
+            }
+
             initdecl->base_ = AllocaObject(
-                raw, name, raw->Storage().IsExtern());
+                raw, name, isextern);
 
             if (!initdecl->initalizer_)
                 continue;
@@ -1816,8 +1836,8 @@ void IRGen::VisitSwitchStmt(SwitchStmt* stmt)
 void IRGen::VisitTransUnit(TransUnit* tu)
 {
     scopestack_.PushNewScope(Scope::ScopeType::file);
-    for (auto& decl : tu->declist_)
-        decl->Accept(this);
+    for (auto& stmt : tu->stmtlist_)
+        stmt->Accept(this);
     scopestack_.PopScope();
 }
 

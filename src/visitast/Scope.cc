@@ -107,13 +107,18 @@ Member* Scope::AddMember(
 }
 
 
-const Object* ScopeStack::SearchObject(const std::string& name)
+const Object* ScopeStack::SearchObject(
+    const std::string& name, Scope::ScopeType* type)
 {
     for (auto iter = stack_.rbegin(); iter != stack_.rend(); ++iter)
     {
         const Object* target = (*iter)->GetObject(name);
         if (target)
+        {
+            if (type)
+                *type = (*iter)->GetScopeType();
             return target;
+        }
     }
 
     return nullptr;

@@ -1,13 +1,13 @@
 add_library(
     ginkgo_messages
     OBJECT
-    errmsg-en_us.cc
-    Error.cc
+    msg-en.cc
+    Msg.cc
 )
 
 target_precompile_headers(
     ginkgo_messages
-    PRIVATE Error.h
+    PRIVATE Msg.h
 )
 
 set(ALL_OBJECT_FILES

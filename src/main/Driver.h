@@ -8,6 +8,7 @@
 #include <vector>
 
 class Pipeline;
+class TokenSeq;
 
 
 enum class OutputType
@@ -21,11 +22,12 @@ class Driver
 {
 public:
     Driver(const char* e);
+    ~Driver();
 
     void AddIncludeDir(const std::string& d) { extrainclude_ += "-I" + d + ' '; }
     void SetOutputType(OutputType ty) { outputype_ = ty; }
     void SetLink2Ginkgo(bool l) { link2gk_ = l; }
-    void SetInputName(const std::string& n) { inputname_ = n; }
+    void AddInputName(const std::string& n) { inputnames_.push_back(n); }
     void SetOutputName(const std::string& n) { outputname_ = n; }
 
     void SetSummaryFlag() { summaryflag_ = true; }
@@ -42,14 +44,15 @@ private:
     void Prologue();
     std::string Preprocess(const std::string&);
     void Parse(const std::string&);
-    std::string Compile();
+    void CompileToIR(const std::string&);
+    std::string CompileToObject(const std::string&);
     const auto& GetAST();
     bool CheckAST();
-    void GenerateIR();
+    void GenerateIR(const std::string&);
     Pipeline InitPipeline();
     void GenerateAsm(const std::string&);
     std::string Assemble(const std::string&);
-    void Link(const std::string&);
+    void Link(const std::vector<std::string>&);
 
     void EmitBinary();
     void EmitAssembly();
@@ -63,7 +66,7 @@ private:
     std::string extrainclude_{};
 
     bool link2gk_{};
-    std::string inputname_{};
+    std::vector<std::string> inputnames_{};
     std::string outputname_{};
 
     bool summaryflag_{};
@@ -71,7 +74,8 @@ private:
     std::vector<int> modpassprint_{};
     std::vector<int> funcpassprint_{};
 
-    TransUnit transunit_{};
+    std::unique_ptr<TokenSeq> tokenseq_{};
+    std::unique_ptr<TransUnit> transunit_{};
     std::unique_ptr<Module> module_{};
 };
 
