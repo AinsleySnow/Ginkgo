@@ -51,7 +51,8 @@ private:
 class ScopeStack
 {
 public:
-    const Object* SearchObject(const std::string&);
+    const Object* SearchObject(const std::string&,
+                               Scope::ScopeType* type = nullptr);
     const Func* SearchFunc(const std::string&);
     const Label* SearchLabel(const std::string&);
     const CType* UnderlyingTydef(const std::string&);

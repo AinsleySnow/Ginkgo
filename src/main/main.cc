@@ -27,7 +27,7 @@ int main(int argc, char* argv[])
     for (int i = 1; i < argc; ++i)
     {
         if (argv[i][0] != '-')
-            driver.SetInputName(argv[i]);
+            driver.AddInputName(argv[i]);
         else if (strcmp(argv[i], "-o") == 0)
             driver.SetOutputName(argv[++i]);
         else if (strcmp(argv[i], "-emit-ir") == 0)

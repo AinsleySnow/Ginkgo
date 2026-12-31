@@ -74,12 +74,12 @@ void Driver::Prologue()
             outputname_ = "a.out";
         break;
     case OutputType::intermediate:
-        if (outputname_.empty())
-            outputname_ = StripExtension(inputname_) + ".ll";
+        if (inputnames_.size() == 1 && outputname_.empty())
+            outputname_ = StripExtension(inputnames_.front()) + ".ll";
         break;
     case OutputType::assembly:
-        if (outputname_.empty())
-            outputname_ = StripExtension(inputname_) + ".s";
+        if (inputnames_.size() == 1 && outputname_.empty())
+            outputname_ = StripExtension(inputnames_.front()) + ".s";
         break;
     }
 }
@@ -115,11 +115,11 @@ bool Driver::CheckAST()
     return true;
 }
 
-void Driver::GenerateIR()
+void Driver::GenerateIR(const std::string& name)
 {
     if (!CheckAST())
         return;
-    IRGen irgen = IRGen(inputname_);
+    IRGen irgen = IRGen(name);
     irgen.VisitTransUnit(transunit_.get());
     module_ = std::move(irgen.GetModule());
 }
@@ -169,8 +169,12 @@ std::string Driver::Assemble(const std::string& input)
     return output;
 }
 
-void Driver::Link(const std::string& input)
+void Driver::Link(const std::vector<std::string>& objects)
 {
+    std::string objectfiles;
+    for (const auto& object : objects)
+        objectfiles += object + ' ';
+
     std::string basic = fmt::format(
         "ld -o {} "
         "-dynamic-linker /lib64/ld-linux-x86-64.so.2 "
@@ -179,7 +183,7 @@ void Driver::Link(const std::string& input)
         "-lc "
         "{} "
         "{} ",
-        outputname_, input, libpath_);
+        outputname_, objectfiles, libpath_);
 
     if (link2gk_)
         basic += libc23path_ + ' ';
@@ -191,41 +195,77 @@ void Driver::Link(const std::string& input)
 }
 
 
-std::string Driver::Compile()
+void Driver::CompileToIR(const std::string& input)
 {
-    Prologue();
-    auto afterpp = Preprocess(inputname_);
+    auto afterpp = Preprocess(input);
     Parse(afterpp);
-    GenerateIR();
-    return afterpp;
+    GenerateIR(input);
+}
+
+std::string Driver::CompileToObject(const std::string& input)
+{
+    CompileToIR(input);
+    auto assembly = Path2Temp(GetRandom(), 's');
+    GenerateAsm(assembly);
+    return Assemble(assembly);
 }
 
 void Driver::EmitBinary()
 {
-    auto afterpp = Compile();
-    auto assembly = Path2Temp(GetRandom(), 's');
-    GenerateAsm(assembly);
-    auto obj = Assemble(assembly);
-    Link(obj);
+    std::vector<std::string> objects;
+    for (const auto& input : inputnames_)
+        objects.push_back(CompileToObject(input));
+    Link(objects);
 }
 
 void Driver::EmitAssembly()
 {
-    Compile();
-    GenerateAsm(outputname_);
+    if (inputnames_.size() > 1 && !outputname_.empty())
+    {
+        std::cerr <<
+            "error: cannot specify '-o' with '-S' and multiple input files\n";
+        std::exit(EXIT_FAILURE);
+    }
+
+    for (const auto& input : inputnames_)
+    {
+        CompileToIR(input);
+        auto output = outputname_.empty() ?
+            StripExtension(input) + ".s" : outputname_;
+        GenerateAsm(output);
+    }
 }
 
 void Driver::EmitIntermediate()
 {
-    Compile();
-    auto output = std::ofstream(outputname_);
-    output << module_->ToString();
-    output.close();
+    if (inputnames_.size() > 1 && !outputname_.empty())
+    {
+        std::cerr <<
+            "error: cannot specify '-o' with '-emit-ir' and multiple input files\n";
+        std::exit(EXIT_FAILURE);
+    }
+
+    for (const auto& input : inputnames_)
+    {
+        CompileToIR(input);
+        auto output = outputname_.empty() ?
+            StripExtension(input) + ".ll" : outputname_;
+        auto file = std::ofstream(output);
+        file << module_->ToString();
+        file.close();
+    }
 }
 
 
 void Driver::Run()
 {
+    if (inputnames_.empty())
+    {
+        std::cerr << "error: no input files\n";
+        std::exit(EXIT_FAILURE);
+    }
+
+    Prologue();
     if (outputype_ == OutputType::binary)
         EmitBinary();
     else if (outputype_ == OutputType::assembly)
